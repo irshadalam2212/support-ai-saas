@@ -70,6 +70,18 @@ All paths start with `/api/v1/workspaces/{workspace_id}/customers`. Owners, admi
 
 An email address is unique within a workspace (`409` otherwise). Each request checks membership and then scopes the database transaction to the workspace (`require_workspace_scope`).
 
+## Tickets
+
+All paths start with `/api/v1/workspaces/{workspace_id}/tickets`. Owners, admins, and agents may use them; customers have no access yet.
+
+| Endpoint | Notes |
+|---|---|
+| `GET` | `q` matches subject, customer name or email, or the ticket number (`42` or `#42`). Filters: `status` and `priority` (repeat for several), `assignee` (`me`, `unassigned`, or a user ID), `customer_id`. `sort` is `-updated_at` (default), `-created_at`, `created_at`, or `priority`. `page` and `page_size` (up to 100) |
+| `POST` | `customer_id` and `subject` are required; `priority` defaults to `MEDIUM`. Opens with status `OPEN`, no assignee, and a `CREATED` history entry |
+| `GET /{ticket_number}` | One ticket with full customer details, by its number within the workspace |
+
+Ticket numbers start at 1 in each workspace. They come from a counter on the workspace row, which is locked while a ticket is created, so simultaneous requests never get the same number.
+
 ## Database migrations
 
 Alembic uses the SQLAlchemy models and the same psycopg/TLS URL handling. The migrations create:
@@ -80,7 +92,7 @@ Alembic uses the SQLAlchemy models and the same psycopg/TLS URL handling. The mi
 - `public.workspace_invitations`, linked to a workspace and inviter profile, with a hashed token, invited email, role, status, expiry, and creation timestamp. A partial unique index prevents multiple pending invitations for the same workspace/email; ownership cannot be granted through invitations.
 
 - `0004_restricted_roles` removes direct browser writes, protects `alembic_version`, and creates the `supportai_app` role for the API.
-- `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. Customer endpoints use `customers`; ticket endpoints do not exist yet.
+- `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. Customer and ticket endpoints use them; replies, status changes, and assignment come next.
 
 The support tables are workspace-owned. Their foreign keys include `workspace_id`, so a row cannot refer to another workspace's customer, member, or ticket. Browser roles have no access at all. Row Level Security limits the `supportai_app` role to the workspace chosen with `app.db.workspace_context.use_workspace`, which must be called only after checking membership; with no workspace chosen it sees no rows. The API role cannot delete tickets, messages, or history, or edit messages and history. A connection as the table owner is not limited by these policies.
 

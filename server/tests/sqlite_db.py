@@ -56,4 +56,9 @@ def create_sqlite_engine():
     with _sqlite_compatible_tables():
         _auth_metadata.create_all(engine)
         Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        # Added by migration 0005 but deliberately not mapped on the Workspace model.
+        connection.execute(
+            text("ALTER TABLE public.workspaces ADD COLUMN last_ticket_number INTEGER NOT NULL DEFAULT 0")
+        )
     return engine
