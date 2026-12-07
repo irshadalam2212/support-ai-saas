@@ -1,13 +1,11 @@
-import { Inbox } from "lucide-react";
+import StaffOnly from "@/components/tickets/StaffOnly";
+import TicketInbox from "@/components/tickets/TicketInbox";
 
-import FeatureStatusPage from "@/components/shared/FeatureStatusPage";
-
-export default function ConversationsPage() {
+export default function TicketsPage() {
   return (
-    <FeatureStatusPage
-      title="Conversations"
-      description="Customer tickets, replies, internal notes, assignments, and status."
-      icon={Inbox}
-    />
+    <StaffOnly title="Tickets">
+      {/* Keyed so an open panel never carries over to another workspace. */}
+      {(workspace) => <TicketInbox key={workspace.id} workspace={workspace} />}
+    </StaffOnly>
   );
 }

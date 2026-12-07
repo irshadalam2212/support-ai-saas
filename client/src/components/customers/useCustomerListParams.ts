@@ -21,8 +21,10 @@ export function useCustomerListParams() {
   const update = useCallback(
     (changes: { q?: string; sort?: CustomerSort; page?: number }) => {
       setSearchParams(
-        (current) => {
-          const next = new URLSearchParams(current);
+        () => {
+          // React Router passes a possibly outdated copy, which would undo a change made
+          // while a delayed search update was waiting. The address bar is always current.
+          const next = new URLSearchParams(window.location.search);
           // A new search or order starts again from the first page.
           if (changes.q !== undefined || changes.sort !== undefined) next.delete("page");
           for (const [key, value] of Object.entries(changes)) {

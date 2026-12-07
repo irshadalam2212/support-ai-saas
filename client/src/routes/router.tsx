@@ -1,4 +1,4 @@
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, Navigate } from "react-router";
 
 import RequireAuth from "@/components/auth/RequireAuth";
 import LegacyDashboardRedirect from "@/components/layout/LegacyDashboardRedirect";
@@ -17,12 +17,12 @@ import CustomerChatPage from "@/pages/customer/CustomerChatPage";
 import AIAssistantPage from "@/pages/dashboard/AIAssistantPage";
 import AnalyticsPage from "@/pages/dashboard/AnalyticsPage";
 import Billing from "@/pages/dashboard/Billing";
-import ConversationDetailPage from "@/pages/dashboard/ConversationDetailPage";
-import ConversationsPage from "@/pages/dashboard/ConversationsPage";
 import CustomersPage from "@/pages/dashboard/CustomersPage";
 import KnowledgeBasePage from "@/pages/dashboard/KnowledgeBasePage";
 import OverviewPage from "@/pages/dashboard/OrganizationDashboardPage";
 import SettingsPage from "@/pages/dashboard/SettingsPage";
+import TicketDetailPage from "@/pages/dashboard/TicketDetailPage";
+import TicketsPage from "@/pages/dashboard/TicketsPage";
 import AssistantSettingsPage from "@/pages/dashboard/settings/AssistantSettingsPage";
 import IntegrationsPage from "@/pages/dashboard/settings/IntegrationsPage";
 import SecurityPage from "@/pages/dashboard/settings/SecurityPage";
@@ -57,8 +57,10 @@ export const router = createBrowserRouter([
                         element: <OrganizationLayout />,
                         children: [
                             { path: "/overview", element: <OverviewPage />, handle: titled("Overview") },
-                            { path: "/conversations", element: <ConversationsPage />, handle: titled("Conversations") },
-                            { path: "/conversations/:conversationId", element: <ConversationDetailPage />, handle: titled("Conversation") },
+                            { path: "/tickets", element: <TicketsPage />, handle: titled("Tickets") },
+                            { path: "/tickets/:ticketNumber", element: <TicketDetailPage />, handle: titled("Ticket") },
+                            // Earlier name of the ticket pages.
+                            { path: "/conversations/*", element: <Navigate to="/tickets" replace /> },
                             { path: "/knowledge-base", element: <KnowledgeBasePage />, handle: titled("Knowledge base") },
                             { path: "/assistant", element: <AIAssistantPage />, handle: titled("AI assistant") },
                             { path: "/analytics", element: <AnalyticsPage />, handle: titled("Analytics") },

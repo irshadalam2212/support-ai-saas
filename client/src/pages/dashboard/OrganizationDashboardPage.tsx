@@ -26,7 +26,7 @@ import { canManageWorkspace, ROLE_DESCRIPTIONS, ROLE_LABELS } from "@/lib/roles"
 import { cn } from "@/lib/utils";
 
 const upcoming = [
-  { icon: Inbox, label: "Conversations", detail: "Tickets, replies, and internal notes" },
+  { icon: Inbox, label: "Ticket replies", detail: "Replies, internal notes, and assignment" },
   { icon: BookOpen, label: "Knowledge base", detail: "Documents that answers are based on" },
   { icon: Bot, label: "AI assistant", detail: "Suggested answers with sources" },
   { icon: ChartNoAxesCombined, label: "Analytics", detail: "Ticket volume and response times" },

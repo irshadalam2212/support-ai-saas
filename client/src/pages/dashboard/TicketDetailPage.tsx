@@ -1,13 +1,17 @@
-import { MessageSquare } from "lucide-react";
+import { useParams } from "react-router";
 
-import FeatureStatusPage from "@/components/shared/FeatureStatusPage";
+import StaffOnly from "@/components/tickets/StaffOnly";
+import TicketDetailView, { TicketNotFound } from "@/components/tickets/TicketDetailView";
 
-export default function ConversationDetailPage() {
+export default function TicketDetailPage() {
+  const { ticketNumber } = useParams();
+  const number = Number(ticketNumber);
+  const valid = /^\d{1,9}$/.test(ticketNumber ?? "") && number > 0;
+
   return (
-    <FeatureStatusPage
-      title="Conversation"
-      description="The message history, internal notes, and details of one ticket."
-      icon={MessageSquare}
-    />
+    <StaffOnly title="Ticket">
+      {(workspace) =>
+        valid ? <TicketDetailView key={`${workspace.id}-${number}`} workspace={workspace} number={number} /> : <TicketNotFound />}
+    </StaffOnly>
   );
 }
