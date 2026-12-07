@@ -72,13 +72,26 @@ An email address is unique within a workspace (`409` otherwise). Each request ch
 
 ## Tickets
 
-All paths start with `/api/v1/workspaces/{workspace_id}/tickets`. Owners, admins, and agents may use them; customers have no access yet.
+All paths start with `/api/v1/workspaces/{workspace_id}`. Staff (owners, admins, agents) see every ticket in the workspace. A customer sees only tickets for their own customer record, which is linked by the email they were invited with, or created when they first open a request.
 
-| Endpoint | Notes |
-|---|---|
-| `GET` | `q` matches subject, customer name or email, or the ticket number (`42` or `#42`). Filters: `status` and `priority` (repeat for several), `assignee` (`me`, `unassigned`, or a user ID), `customer_id`. `sort` is `-updated_at` (default), `-created_at`, `created_at`, or `priority`. `page` and `page_size` (up to 100) |
-| `POST` | `customer_id` and `subject` are required; `priority` defaults to `MEDIUM`. Opens with status `OPEN`, no assignee, and a `CREATED` history entry |
-| `GET /{ticket_number}` | One ticket with full customer details, by its number within the workspace |
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /tickets` | Everyone | `q` matches subject, customer name or email, or the number (`42` or `#42`). Filters: `status` and `priority` (repeatable), `assignee` (`me`, `unassigned`, or a user ID), `customer_id`. `sort`: `-updated_at` (default), `-created_at`, `created_at`, `priority`. `page`, `page_size` (up to 100) |
+| `POST /tickets` | Everyone | Staff send `customer_id`, `subject`, optional `priority`. Customers send `subject` and `message` only |
+| `GET /tickets/{number}` | Everyone | One ticket with full customer details |
+| `PATCH /tickets/{number}` | Staff | `status`, `priority`, `assignee_id` (null to unassign) |
+| `GET /tickets/{number}/messages` | Everyone | Customers never receive internal notes |
+| `POST /tickets/{number}/messages` | Everyone | Staff must send `visibility` (`PUBLIC` or `INTERNAL`); customers' messages are always public |
+| `GET /tickets/{number}/events` | Staff | History of creation and of status, priority, and assignee changes |
+| `GET /assignees` | Staff | Owners, admins, and agents a ticket can be assigned to |
+
+Rules enforced by the API:
+
+- Only owners and admins can reopen a `CLOSED` ticket. A closed ticket accepts internal notes only.
+- Owners and admins can assign any staff member. Agents can only take a ticket or release one assigned to them.
+- A customer reply moves a `WAITING_FOR_CUSTOMER` or `RESOLVED` ticket back to `OPEN`.
+- `resolved_at` and `closed_at` follow the status. Every change is recorded in the history, which cannot be edited.
+- Customers see staff names but not their email addresses.
 
 Ticket numbers start at 1 in each workspace. They come from a counter on the workspace row, which is locked while a ticket is created, so simultaneous requests never get the same number.
 
@@ -92,7 +105,7 @@ Alembic uses the SQLAlchemy models and the same psycopg/TLS URL handling. The mi
 - `public.workspace_invitations`, linked to a workspace and inviter profile, with a hashed token, invited email, role, status, expiry, and creation timestamp. A partial unique index prevents multiple pending invitations for the same workspace/email; ownership cannot be granted through invitations.
 
 - `0004_restricted_roles` removes direct browser writes, protects `alembic_version`, and creates the `supportai_app` role for the API.
-- `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. Customer and ticket endpoints use them; replies, status changes, and assignment come next.
+- `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. The customer and ticket endpoints use them.
 
 The support tables are workspace-owned. Their foreign keys include `workspace_id`, so a row cannot refer to another workspace's customer, member, or ticket. Browser roles have no access at all. Row Level Security limits the `supportai_app` role to the workspace chosen with `app.db.workspace_context.use_workspace`, which must be called only after checking membership; with no workspace chosen it sees no rows. The API role cannot delete tickets, messages, or history, or edit messages and history. A connection as the table owner is not limited by these policies.
 

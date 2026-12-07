@@ -6,6 +6,8 @@ from app.api.v1.endpoints.health import router as health_router
 from app.api.v1.endpoints.invitations import router as invitations_router
 from app.api.v1.endpoints.members import router as members_router
 from app.api.v1.endpoints.profiles import router as profiles_router
+from app.api.v1.endpoints.ticket_messages import router as ticket_messages_router
+from app.api.v1.endpoints.tickets import assignees_router
 from app.api.v1.endpoints.tickets import router as tickets_router
 from app.api.v1.endpoints.workspaces import router as workspaces_router
 
@@ -18,3 +20,5 @@ api_router.include_router(workspaces_router)
 api_router.include_router(members_router)
 api_router.include_router(customers_router)
 api_router.include_router(tickets_router)
+api_router.include_router(ticket_messages_router)
+api_router.include_router(assignees_router)

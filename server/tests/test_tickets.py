@@ -137,16 +137,16 @@ def test_a_customer_from_another_workspace_cannot_be_used(api):
         assert db.query(Ticket).count() == 0
 
 
-@pytest.mark.parametrize(("role", "allowed"), [("OWNER", True), ("ADMIN", True), ("AGENT", True), ("CUSTOMER", False)])
-def test_only_staff_can_use_tickets(api, role, allowed):
+@pytest.mark.parametrize("role", ["OWNER", "ADMIN", "AGENT"])
+def test_staff_can_use_tickets(api, role):
     ticket = api.open()
     responses = [
         api.call("GET", role=role),
         api.call("GET", f"/{ticket['number']}", role=role),
         api.call("POST", role=role, json={"customer_id": str(api.customers["a"]), "subject": "x"}),
     ]
-    expected = [200, 200, 201] if allowed else [403, 403, 403]
-    assert [r.status_code for r in responses] == expected
+    assert [r.status_code for r in responses] == [200, 200, 201]
+    # Customers have their own rules; see test_ticket_workflow.py.
 
 
 def test_detail_by_number_stays_inside_the_workspace(api):
