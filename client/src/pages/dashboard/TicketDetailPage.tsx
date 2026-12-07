@@ -1,17 +1,17 @@
 import { useParams } from "react-router";
 
-import StaffOnly from "@/components/tickets/StaffOnly";
 import TicketDetailView, { TicketNotFound } from "@/components/tickets/TicketDetailView";
+import { useWorkspace } from "@/components/workspace/WorkspaceContext";
+import { isStaff } from "@/lib/roles";
 
 export default function TicketDetailPage() {
+  const { activeWorkspace } = useWorkspace();
   const { ticketNumber } = useParams();
-  const number = Number(ticketNumber);
-  const valid = /^\d{1,9}$/.test(ticketNumber ?? "") && number > 0;
+  if (!activeWorkspace) return null;
 
-  return (
-    <StaffOnly title="Ticket">
-      {(workspace) =>
-        valid ? <TicketDetailView key={`${workspace.id}-${number}`} workspace={workspace} number={number} /> : <TicketNotFound />}
-    </StaffOnly>
-  );
+  const number = Number(ticketNumber);
+  if (!/^\d{1,9}$/.test(ticketNumber ?? "") || number < 1) {
+    return <TicketNotFound customerView={!isStaff(activeWorkspace.role)} />;
+  }
+  return <TicketDetailView key={`${activeWorkspace.id}-${number}`} workspace={activeWorkspace} number={number} />;
 }

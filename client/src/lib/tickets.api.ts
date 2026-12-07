@@ -95,3 +95,76 @@ export async function createTicket(
   const body = { customer_id: values.customerId, subject: values.subject, priority: values.priority };
   return toDetail(await apiRequest(ticketsPath(workspaceId), accessToken, "POST", body));
 }
+
+// Conversation, history, and changes
+
+const messageSchema = z.object({
+  id: z.string().uuid(),
+  sender_type: z.enum(["AGENT", "CUSTOMER", "SYSTEM"]),
+  sender: person.nullable(),
+  visibility: z.enum(["PUBLIC", "INTERNAL"]),
+  body: z.string(),
+  created_at: timestamp,
+});
+
+const eventSchema = z.object({
+  id: z.string().uuid(),
+  event_type: z.enum(["CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED"]),
+  actor: person.nullable(),
+  old_value: z.string().nullable(),
+  new_value: z.string().nullable(),
+  old_assignee: person.nullable(),
+  new_assignee: person.nullable(),
+  created_at: timestamp,
+});
+
+const staffMemberSchema = person.extend({ role: z.enum(["OWNER", "ADMIN", "AGENT"]) });
+
+export type TicketMessage = z.infer<typeof messageSchema>;
+export type TicketEvent = z.infer<typeof eventSchema>;
+export type StaffMember = z.infer<typeof staffMemberSchema>;
+export type MessageVisibility = TicketMessage["visibility"];
+export type TicketChanges = { status?: TicketStatus; priority?: TicketPriority; assignee_id?: string | null };
+
+function parsed<T>(schema: z.ZodType<T>, result: unknown, what: string): T {
+  const outcome = schema.safeParse(result);
+  if (!outcome.success) throw new Error(`SupportAI returned an unexpected ${what}.`);
+  return outcome.data;
+}
+
+export async function listMessages(accessToken: string, workspaceId: string, number: number) {
+  const result = await apiRequest(`${ticketsPath(workspaceId)}/${number}/messages`, accessToken, "GET");
+  return parsed(z.array(messageSchema), result, "conversation");
+}
+
+export async function listEvents(accessToken: string, workspaceId: string, number: number) {
+  const result = await apiRequest(`${ticketsPath(workspaceId)}/${number}/events`, accessToken, "GET");
+  return parsed(z.array(eventSchema), result, "ticket history");
+}
+
+/** Staff must say who may see a message. Customers always write public replies. */
+export async function postMessage(
+  accessToken: string,
+  workspaceId: string,
+  number: number,
+  body: string,
+  visibility?: MessageVisibility,
+) {
+  const payload = visibility ? { body, visibility } : { body };
+  const result = await apiRequest(`${ticketsPath(workspaceId)}/${number}/messages`, accessToken, "POST", payload);
+  return parsed(messageSchema, result, "message");
+}
+
+export async function updateTicket(accessToken: string, workspaceId: string, number: number, changes: TicketChanges) {
+  return toDetail(await apiRequest(`${ticketsPath(workspaceId)}/${number}`, accessToken, "PATCH", changes));
+}
+
+export async function listAssignees(accessToken: string, workspaceId: string) {
+  const result = await apiRequest(`/workspaces/${encodeURIComponent(workspaceId)}/assignees`, accessToken, "GET");
+  return parsed(z.array(staffMemberSchema), result, "list of assignees");
+}
+
+/** A customer opens a request for themselves, describing it in the first message. */
+export async function openRequest(accessToken: string, workspaceId: string, subject: string, message: string) {
+  return toDetail(await apiRequest(ticketsPath(workspaceId), accessToken, "POST", { subject, message }));
+}

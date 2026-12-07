@@ -38,6 +38,8 @@ const groups: NavGroup[] = [
     items: [
       { ...item("Overview", "/overview", LayoutDashboard), isActive: (pathname) => pathname === "/overview" },
       item("Tickets", "/tickets", Inbox, STAFF),
+      // Customers see only their own tickets, at the same address.
+      item("My requests", "/tickets", Inbox, ["CUSTOMER"]),
       item("Customers", "/customers", Users, STAFF),
       // Team members is a tab inside Settings.
       item("Settings", "/settings", Settings),

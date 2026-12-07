@@ -26,7 +26,7 @@ import { canManageWorkspace, ROLE_DESCRIPTIONS, ROLE_LABELS } from "@/lib/roles"
 import { cn } from "@/lib/utils";
 
 const upcoming = [
-  { icon: Inbox, label: "Ticket replies", detail: "Replies, internal notes, and assignment" },
+  { icon: Inbox, label: "Customer chat", detail: "A public page where customers ask questions" },
   { icon: BookOpen, label: "Knowledge base", detail: "Documents that answers are based on" },
   { icon: Bot, label: "AI assistant", detail: "Suggested answers with sources" },
   { icon: ChartNoAxesCombined, label: "Analytics", detail: "Ticket volume and response times" },
@@ -94,6 +94,9 @@ export default function OverviewPage() {
 
   const isCustomer = activeWorkspace.role === "CUSTOMER";
   const actions = [
+    isCustomer
+      ? { to: "/tickets", icon: Inbox, label: "My requests", detail: "Ask for help and follow the replies" }
+      : { to: "/tickets", icon: Inbox, label: "Tickets", detail: "Answer and track support requests" },
     ...(canManage
       ? [
         { to: "/settings/team", icon: UserPlus, label: "Invite your team", detail: "Send an invitation and choose a role" },
@@ -109,7 +112,7 @@ export default function OverviewPage() {
         title="Overview"
         description={
           isCustomer
-            ? `You have customer access to ${activeWorkspace.name}. Support requests aren't available yet.`
+            ? `Ask ${activeWorkspace.name} for help and follow the replies in My requests.`
             : `What's set up in ${activeWorkspace.name}.`
         }
       />
