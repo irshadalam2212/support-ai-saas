@@ -1,0 +1,132 @@
+"""The AI assistant: questions answered from the workspace's knowledge base, with sources.
+
+Staff only (owners, admins, agents) in Phase 6. Each person sees only their own
+conversations.
+"""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai.gemini import GeminiClient, get_gemini
+from app.ai.rag_chain import AssistantError, RagSettings, answer_question
+from app.api.deps import WorkspaceAccess, require_workspace_scope
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.models.ai import AIConversation, AIMessage, AIMessageSource
+from app.schemas.assistant import (
+    AnswerSource,
+    AskRequest,
+    AskResponse,
+    AssistantMessage,
+    ConversationDetail,
+    ConversationListResponse,
+    ConversationSummary,
+)
+
+router = APIRouter(prefix="/workspaces/{workspace_id}/assistant", tags=["assistant"])
+
+staff_access = require_workspace_scope("OWNER", "ADMIN", "AGENT")
+
+
+def get_rag_settings() -> RagSettings:
+    settings = get_settings()
+    return RagSettings(top_k=settings.rag_top_k, min_similarity=settings.rag_min_similarity)
+
+
+def _message(message: AIMessage, sources: list[AIMessageSource]) -> AssistantMessage:
+    return AssistantMessage(
+        id=message.id,
+        role=message.role,
+        content=message.content,
+        grounded=message.grounded,
+        created_at=message.created_at,
+        sources=[
+            AnswerSource(
+                rank=s.rank, cited=s.cited, similarity=round(s.similarity, 4), document_title=s.document_title,
+                excerpt=s.excerpt, location=s.location or {}, source_id=s.source_id, chunk_id=s.chunk_id,
+            )
+            for s in sorted(sources, key=lambda s: s.rank)
+        ],
+    )
+
+
+@router.post("/ask", response_model=AskResponse, summary="Ask a question about the knowledge base")
+def ask(
+    payload: AskRequest,
+    access: WorkspaceAccess = Depends(staff_access),
+    gemini: GeminiClient = Depends(get_gemini),
+    rag: RagSettings = Depends(get_rag_settings),
+    db: Session = Depends(get_db),
+) -> AskResponse:
+    try:
+        conversation, question, answer, sources = answer_question(
+            db, gemini, rag,
+            workspace_id=access.workspace.id,
+            user_id=access.membership.user_id,
+            question=payload.question,
+            conversation_id=payload.conversation_id,
+        )
+    except AssistantError as error:
+        raise HTTPException(status_code=error.status, detail=str(error)) from None
+    return AskResponse(
+        conversation_id=conversation.id,
+        question=_message(question, []),
+        answer=_message(answer, sources),
+    )
+
+
+@router.get("/conversations", response_model=ConversationListResponse, summary="Your recent conversations")
+def list_conversations(
+    access: WorkspaceAccess = Depends(staff_access),
+    db: Session = Depends(get_db),
+) -> ConversationListResponse:
+    rows = db.scalars(
+        select(AIConversation)
+        .where(AIConversation.workspace_id == access.workspace.id, AIConversation.created_by == access.membership.user_id)
+        .order_by(AIConversation.updated_at.desc(), AIConversation.id)
+        .limit(50)
+    ).all()
+    return ConversationListResponse(items=[
+        ConversationSummary(id=c.id, title=c.title, created_at=c.created_at, updated_at=c.updated_at) for c in rows
+    ])
+
+
+@router.get("/conversations/{conversation_id}", response_model=ConversationDetail, summary="One of your conversations")
+def get_conversation(
+    conversation_id: UUID,
+    access: WorkspaceAccess = Depends(staff_access),
+    db: Session = Depends(get_db),
+) -> ConversationDetail:
+    conversation = db.scalar(
+        select(AIConversation).where(
+            AIConversation.workspace_id == access.workspace.id,
+            AIConversation.id == conversation_id,
+            AIConversation.created_by == access.membership.user_id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    messages = db.scalars(
+        select(AIMessage)
+        .where(AIMessage.workspace_id == access.workspace.id, AIMessage.conversation_id == conversation.id)
+        .order_by(AIMessage.created_at, AIMessage.id)
+    ).all()
+    sources = db.scalars(
+        select(AIMessageSource).where(
+            AIMessageSource.workspace_id == access.workspace.id,
+            AIMessageSource.message_id.in_([m.id for m in messages]),
+        )
+    ).all()
+    by_message: dict[UUID, list[AIMessageSource]] = {}
+    for source in sources:
+        by_message.setdefault(source.message_id, []).append(source)
+    return ConversationDetail(
+        id=conversation.id,
+        title=conversation.title,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+        messages=[_message(m, by_message.get(m.id, [])) for m in messages],
+    )

@@ -88,6 +88,24 @@ The vector size is fixed by the database column (migration `0008`). Every vector
 
 Embedding is logged in `ai_usage_logs` (operation, model, number of sections), never the text.
 
+### Asking the assistant
+
+Owners, admins and agents can ask; customers get `403`. Each person sees only their own conversations.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/v1/workspaces/{id}/assistant/ask` | `{"question": "...", "conversation_id": optional}`. Returns the question and the answer with its sources. |
+| `GET /api/v1/workspaces/{id}/assistant/conversations` | Your 50 most recent conversations. |
+| `GET /api/v1/workspaces/{id}/assistant/conversations/{cid}` | One conversation, with every answer's sources. |
+
+How an answer is made:
+1. The question is embedded.
+2. The `RAG_TOP_K` closest sections (default 6) are found. Only sections from Ready documents in this workspace, made with the configured model, are searched. Sections below `RAG_MIN_SIMILARITY` (default 0.6) are dropped.
+3. With no sections left, the answer says the knowledge base doesn't cover it, and the chat model is not called.
+4. Otherwise the model answers from those sections only and cites them as `[1]`, `[2]`. Citations to sections it wasn't given are removed. An answer is marked grounded only when it cites a section.
+
+Document text is treated as untrusted: it is wrapped in tags it cannot close, and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; it keeps its title and excerpt even after the document is deleted. Each person can ask 20 questions a minute. When Gemini fails the response is `503` with a plain message, and nothing is saved.
+
 ## Run the API
 
 ```powershell

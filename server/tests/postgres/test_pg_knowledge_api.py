@@ -147,3 +147,50 @@ def test_two_workers_never_prepare_the_same_document_at_once(kb, pgvector):
         assert process_source(lambda: Session(engine), storage, workspace_id, source["id"], embedder=FakeGemini()) == "READY"
     finally:
         engine.dispose()
+
+
+def test_the_assistant_answers_from_this_workspace_only_under_row_level_security(kb, pgvector):
+    """Upload, embed, ask: the whole path with the restricted role, pgvector and RLS."""
+    from sqlalchemy.orm import Session
+
+    from app.ai.gemini import get_gemini
+    from app.ai.rag_chain import RagSettings
+    from app.api.v1.endpoints.assistant import get_rag_settings
+    from app.services.knowledge_processing import process_source
+
+    api, fake, _ = kb
+    gemini = FakeGemini()
+    engine = pgvector.api_engine()
+    storage = SupabaseStorage("https://p.supabase.co", "key", "kb", transport=httpx.MockTransport(fake))
+    app.dependency_overrides[get_enqueue] = lambda: lambda workspace_id, source_id: process_source(
+        lambda: Session(engine, autoflush=False), storage, workspace_id, source_id, embedder=gemini
+    )
+    app.dependency_overrides[get_gemini] = lambda: gemini
+    app.dependency_overrides[get_rag_settings] = lambda: RagSettings(top_k=6, min_similarity=0.3)
+    try:
+        owner_a, workspace_a, base_a = _setup(api)
+        owner_b, workspace_b, base_b = _setup(api)
+        agent_a = api.join(owner_a, workspace_a, "AGENT")
+        customer_a = api.join(owner_a, workspace_a, "CUSTOMER")
+        assert _upload(owner_a, base_a, "refunds.md", b"# Refunds\nRefunds take five working days.").status_code == 201
+        assert _upload(owner_b, base_b, "other.md", b"# Refunds\nRefunds take thirty days here.").status_code == 201
+
+        ask_a = f"/workspaces/{workspace_a}/assistant"
+        answered = api.call(agent_a, "POST", f"{ask_a}/ask", {"question": "How long do refunds take?"})
+        assert answered.status_code == 200, answered.text
+        body = answered.json()
+        sources = body["answer"]["sources"]
+        assert body["answer"]["grounded"] is True
+        assert [s["excerpt"] for s in sources] == ["Refunds take five working days."]
+        assert 0.3 < sources[0]["similarity"] <= 1
+        assert "thirty" not in gemini.generate_calls[-1][1]
+
+        conversation = body["conversation_id"]
+        detail = api.call(agent_a, "GET", f"{ask_a}/conversations/{conversation}")
+        assert [m["role"] for m in detail.json()["messages"]] == ["USER", "ASSISTANT"]
+        assert api.call(owner_a, "GET", f"{ask_a}/conversations/{conversation}").status_code == 404
+        assert api.call(owner_b, "GET", f"/workspaces/{workspace_b}/assistant/conversations/{conversation}").status_code == 404
+        assert api.call(customer_a, "POST", f"{ask_a}/ask", {"question": "Refunds?"}).status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_gemini, None)
+        app.dependency_overrides.pop(get_rag_settings, None)

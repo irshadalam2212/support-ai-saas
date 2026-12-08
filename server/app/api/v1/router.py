@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.v1.endpoints.assistant import router as assistant_router
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.customers import router as customers_router
 from app.api.v1.endpoints.health import router as health_router
@@ -24,3 +25,4 @@ api_router.include_router(tickets_router)
 api_router.include_router(ticket_messages_router)
 api_router.include_router(assignees_router)
 api_router.include_router(knowledge_router)
+api_router.include_router(assistant_router)
