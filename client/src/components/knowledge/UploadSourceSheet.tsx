@@ -90,8 +90,9 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
         )}
 
         <div className="rounded-lg border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
-          After uploading, the text is read and split into sections in the background. The document shows
-          <strong className="font-medium text-foreground"> Ready</strong> when that is done. Scanned PDFs without
+          After uploading, the text is read, split into sections, and prepared for search in the background. The
+          document shows <strong className="font-medium text-foreground">Ready</strong> when the AI assistant can use
+          it. Scanned PDFs without
           text and password-protected PDFs cannot be read.
         </div>
       </div>
