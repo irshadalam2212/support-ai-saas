@@ -100,7 +100,7 @@ Owners, admins and agents can ask; customers get `403`. Each person sees only th
 
 How an answer is made:
 1. The question is embedded.
-2. The `RAG_TOP_K` closest sections (default 6) are found. Only sections from Ready documents in this workspace, made with the configured model, are searched. Sections below `RAG_MIN_SIMILARITY` (default 0.6) are dropped.
+2. The `RAG_TOP_K` closest sections (default 6) are found. Only sections from Ready documents in this workspace, made with the configured model, are searched. Sections below `RAG_MIN_SIMILARITY` (default 0.5) are dropped.
 3. With no sections left, the answer says the knowledge base doesn't cover it, and the chat model is not called.
 4. Otherwise the model answers from those sections only and cites them as `[1]`, `[2]`. Citations to sections it wasn't given are removed. An answer is marked grounded only when it cites a section.
 
@@ -118,6 +118,8 @@ How an answer is made:
 4. Set `RAG_MIN_SIMILARITY` in `.env`, restart the API, and check the answers with `python -m app.services.evaluate_rag --workspace <id> --answers`. Add `--threshold 0.55` to try a value before setting it.
 
 The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees, and it saves nothing. Each question costs one embedding call, plus one answer call with `--answers`. When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
+
+With `gemini-embedding-001`, unrelated text still scores about 0.45–0.55, and real questions usually score 0.58 or more. So the threshold alone can't separate them, and the model is the second filter: it is told to give partial answers whenever a source is relevant, and to refuse only when none is. On the first set of test questions, 0.5 answered every real question and refused every off-topic one.
 
 Document text is treated as untrusted: it is wrapped in tags it cannot close, and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; it keeps its title and excerpt even after the document is deleted. Limits: each person can ask 20 questions a minute, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours, shared by everyone in it. Going over either returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted, but no conversation or message is saved.
 

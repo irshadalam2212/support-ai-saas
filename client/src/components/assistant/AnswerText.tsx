@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Shows an answer with light formatting: paragraphs, "-" / "1." lists, **bold**, and
- * [n] citations as buttons. Everything is built as React elements, never as HTML,
+ * Shows an answer with light formatting: paragraphs, "-" / "1." lists, **bold**, `code`,
+ * and [n] citations as buttons. Everything is built as React elements, never as HTML,
  * so text from a model or a document cannot add markup to the page.
  */
 
-const INLINE = /(\*\*[^*\n]+\*\*|\[\d{1,2}\])/g;
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[\d{1,2}\])/g;
 const BULLET = /^\s*[-*•]\s+/;
 const NUMBERED = /^\s*\d{1,2}[.)]\s+/;
 
@@ -22,6 +22,9 @@ type AnswerTextProps = {
 function inline(text: string, sourceCount: number, onCite?: (rank: number) => void): ReactNode[] {
   return text.split(INLINE).map((part, index) => {
     if (!part) return null;
+    if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+      return <code key={index} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] break-all">{part.slice(1, -1)}</code>;
+    }
     if (part.startsWith("**") && part.endsWith("**")) {
       return <strong key={index} className="font-semibold">{part.slice(2, -2)}</strong>;
     }

@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 768
     gemini_chat_model: str | None = None
     rag_top_k: int = 6
-    rag_min_similarity: float = 0.6
+    rag_min_similarity: float = 0.5
     ai_daily_question_limit: int = 500
     frontend_base_url: str = "http://localhost:5173"
     smtp_host: str | None = None
