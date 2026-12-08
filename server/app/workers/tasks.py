@@ -7,6 +7,10 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import OperationalError
 
 from app.db.session import SessionLocal
+
+# Every table must be known before the first query. The API loads them through its
+# routes, but a worker process starts here, so linked tables are loaded explicitly.
+from app.models import knowledge, profile, support, workspace  # noqa: F401
 from app.services.knowledge_processing import TryAgainLater, mark_failed, process_source
 from app.services.storage import storage_from_settings
 from app.workers.celery_app import celery_app

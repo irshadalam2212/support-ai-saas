@@ -328,3 +328,22 @@ def test_the_task_marks_documents_that_take_too_long(monkeypatch):
     monkeypatch.setattr(tasks, "mark_failed", lambda _s, _w, source, message: failed.append(message))
     assert tasks.process_source_task.apply(args=[str(uuid4()), str(uuid4())]).result == "FAILED"
     assert failed == [tasks.TOO_LONG]
+
+
+def test_a_fresh_worker_process_knows_every_linked_table():
+    """Celery starts from app.workers.tasks alone, without the API's imports."""
+    import subprocess
+    import sys
+
+    check = (
+        "import app.workers.tasks\n"
+        "from sqlalchemy.orm import configure_mappers\n"
+        "from app.db.base import Base\n"
+        "configure_mappers()\n"
+        "for table in Base.metadata.tables.values():\n"
+        "    for key in table.foreign_keys:\n"
+        "        key.column\n"
+        "print('ok')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", check], capture_output=True, text=True, timeout=120)
+    assert result.stdout.strip() == "ok", result.stderr[-800:]
