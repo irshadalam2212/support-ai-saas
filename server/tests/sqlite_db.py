@@ -10,7 +10,7 @@ from sqlalchemy import CheckConstraint, create_engine, event, text
 from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
-from app.models import support, workspace  # noqa: F401  (register every table)
+from app.models import knowledge, support, workspace  # noqa: F401  (register every table)
 from app.models.profile import _auth_metadata
 
 
