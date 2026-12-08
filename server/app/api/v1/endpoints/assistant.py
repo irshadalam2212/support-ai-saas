@@ -7,7 +7,7 @@ conversations.
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.ai.gemini import GeminiClient, get_gemini
@@ -72,6 +72,7 @@ def ask(
             user_id=access.membership.user_id,
             question=payload.question,
             conversation_id=payload.conversation_id,
+            source_ids=payload.source_ids,
         )
     except AssistantError as error:
         raise HTTPException(status_code=error.status, detail=str(error)) from None
@@ -134,3 +135,25 @@ def get_conversation(
         updated_at=conversation.updated_at,
         messages=[_message(m, by_message.get(m.id, [])) for m in messages],
     )
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete one of your conversations, with its messages and sources",
+)
+def delete_conversation(
+    conversation_id: UUID,
+    access: WorkspaceAccess = Depends(staff_access),
+    db: Session = Depends(get_db),
+) -> None:
+    removed = db.execute(
+        delete(AIConversation).where(
+            AIConversation.workspace_id == access.workspace.id,
+            AIConversation.id == conversation_id,
+            AIConversation.created_by == access.membership.user_id,
+        )
+    ).rowcount
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    db.commit()

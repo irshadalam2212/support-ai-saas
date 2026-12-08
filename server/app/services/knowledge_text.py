@@ -19,6 +19,9 @@ CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
 MAX_PDF_PAGES = 2000
 MAX_CHUNKS = 10_000
+# Sections shorter than this (a heading on its own, a page footer) say too little to be
+# found or to answer anything, so they are joined to a neighbour from the same page or heading.
+MIN_SECTION_CHARS = 80
 
 # pypdf writes its own warnings about damaged files, which are noise here.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -69,6 +72,40 @@ def _split(text: str, metadata: dict[str, Any]) -> list[Section]:
     return [Section(piece, dict(metadata)) for piece in _SPLITTER.split_text(text) if piece.strip()]
 
 
+def _join(first: Section, second: Section) -> Section:
+    return Section(f"{first.content}\n\n{second.content}", dict(first.metadata))
+
+
+def _merge_short(sections: list[Section]) -> list[Section]:
+    """Join each very short section to the next one, or else the previous one, from the same place.
+
+    Sections from different pages or headings are never joined, so locations stay right.
+    """
+    result: list[Section] = []
+    waiting: Section | None = None
+
+    def keep(short: Section) -> None:
+        if result and result[-1].metadata == short.metadata:
+            result[-1] = _join(result[-1], short)
+        else:
+            result.append(short)
+
+    for section in sections:
+        if waiting is not None:
+            if waiting.metadata == section.metadata:
+                section = _join(waiting, section)
+            else:
+                keep(waiting)
+            waiting = None
+        if len(section.content) < MIN_SECTION_CHARS:
+            waiting = section
+        else:
+            result.append(section)
+    if waiting is not None:
+        keep(waiting)
+    return result
+
+
 def split_document(mime_type: str, data: bytes) -> list[Section]:
     """Turn a stored file into ordered sections, with page numbers or headings as metadata."""
     sections: list[Section] = []
@@ -92,6 +129,7 @@ def split_document(mime_type: str, data: bytes) -> list[Section]:
         if not sections:
             raise UnreadableDocument("The file has no text in it.")
 
+    sections = _merge_short(sections)
     if len(sections) > MAX_CHUNKS:
         raise UnreadableDocument("This document is too long to prepare. Split it into smaller files.")
     return sections

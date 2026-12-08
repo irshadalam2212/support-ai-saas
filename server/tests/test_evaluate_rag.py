@@ -75,9 +75,10 @@ def _document(db, workspace_id, title, *sections, status="READY"):
 
 def test_the_example_file_is_valid():
     questions = load_questions(EXAMPLE)
-    assert len(questions) == 5
+    assert len(questions) == 7
     assert questions[0] == q("How long does a refund take?", "refund policy")
-    assert sum(not item.answerable for item in questions) == 2
+    assert questions[3].expect == {"refund policy", "shipping"}
+    assert sum(not item.answerable for item in questions) == 3
 
 
 def test_titles_are_matched_without_case_or_spaces(tmp_path):
@@ -134,6 +135,8 @@ def test_scores_come_from_this_workspace_and_ready_documents_only(db):
     assert offtopic.refused(0.1) and offtopic.best_expected() is None
     assert gemini.query_calls == ["How long do refunds take?", "Capital of France?"]
     assert gemini.generate_calls == []
+    usage = db.scalars(select(AIUsageLog)).all()
+    assert [(u.operation, u.user_id, u.workspace_id) for u in usage] == [("EMBED_QUERY", None, workspace_id)] * 2
 
 
 def test_sweep_counts_found_and_refused_at_each_threshold():
@@ -208,7 +211,7 @@ def test_it_gives_up_after_the_last_retry(db):
 # Answers
 
 
-def test_answers_are_checked_against_what_was_expected_and_nothing_is_saved(db):
+def test_answers_are_checked_against_what_was_expected_and_only_usage_is_saved(db):
     workspace_id = _workspace(db)
     _document(db, workspace_id, "Refund policy", "Refunds take five working days.")
     _document(db, workspace_id, "Shipping", "Shipping takes ten days by courier.")
@@ -226,5 +229,9 @@ def test_answers_are_checked_against_what_was_expected_and_nothing_is_saved(db):
     assert not checks[2].found
     assert len(gemini.generate_calls) == 3
 
-    for model in (AIConversation, AIMessage, AIUsageLog):
+    for model in (AIConversation, AIMessage):
         assert db.scalar(select(func.count()).select_from(model)) == 0
+    usage = db.scalars(select(AIUsageLog)).all()
+    assert sorted(u.operation for u in usage) == ["EMBED_QUERY"] * 4 + ["GENERATE_ANSWER"] * 3
+    assert {u.user_id for u in usage} == {None} and {u.workspace_id for u in usage} == {workspace_id}
+    assert {u.input_tokens for u in usage if u.operation == "GENERATE_ANSWER"} == {250}

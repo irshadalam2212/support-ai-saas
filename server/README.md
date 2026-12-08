@@ -94,9 +94,10 @@ Owners, admins and agents can ask; customers get `403`. Each person sees only th
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/v1/workspaces/{id}/assistant/ask` | `{"question": "...", "conversation_id": optional}`. Returns the question and the answer with its sources. |
+| `POST /api/v1/workspaces/{id}/assistant/ask` | `{"question": "...", "conversation_id": optional, "source_ids": optional}`. `source_ids` (1–20 Ready documents in this workspace) limits the search to those documents; any other id gives `422` before the question is counted. Returns the question and the answer with its sources. |
 | `GET /api/v1/workspaces/{id}/assistant/conversations` | Your 50 most recent conversations. |
 | `GET /api/v1/workspaces/{id}/assistant/conversations/{cid}` | One conversation, with every answer's sources. |
+| `DELETE /api/v1/workspaces/{id}/assistant/conversations/{cid}` | Delete one of your conversations, with its messages and sources. |
 
 How an answer is made:
 1. The question is embedded.
@@ -108,20 +109,27 @@ How an answer is made:
 
 `RAG_MIN_SIMILARITY` decides how close a section must be before it is used. If it is too high, real questions get "couldn't find this". If it is too low, unrelated questions get sent to the model. Measure it on your own documents:
 
-1. Copy `eval/questions.example.json` to `eval/questions.json`. Write 15–30 questions the way customers ask them:
-   - Most should be questions your documents answer; put the document title(s) in `expect`.
-   - About a third should be off-topic or not covered; give them `"expect": []`.
+1. Copy `eval/questions.example.json` to `eval/questions.json`. Write 15–30 questions the way customers ask them, typos and short forms included:
+   - Most should be questions your documents answer. Put the document title(s) in `expect`, exactly as shown on the Knowledge base page; an unknown title stops the run.
+   - Include questions that need two documents, and questions your documents only partly answer.
+   - About a third should be off-topic or not covered, such as an order number or a discount you don't offer; give them `"expect": []`.
 
    Files in `eval/` other than the example are git-ignored, because they can quote customer documents.
 2. `python -m app.services.evaluate_rag` lists workspaces and their Ready documents.
 3. `python -m app.services.evaluate_rag --workspace <id>` searches only. It shows each question's best scores and, for each threshold from 0.40 to 0.80, how many real questions find their document and how many off-topic ones are refused. It then recommends a value.
 4. Set `RAG_MIN_SIMILARITY` in `.env`, restart the API, and check the answers with `python -m app.services.evaluate_rag --workspace <id> --answers`. Add `--threshold 0.55` to try a value before setting it.
 
-The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees, and it saves nothing. Each question costs one embedding call, plus one answer call with `--answers`. When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
+The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees. It saves only its Gemini usage, in `ai_usage_logs` with no user (people's questions always have one), so the cost is visible and counts towards the workspace's daily limit. Each question costs one embedding call, plus one answer call with `--answers`. When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
 
 With `gemini-embedding-001`, unrelated text still scores about 0.45–0.55, and real questions usually score 0.58 or more. So the threshold alone can't separate them, and the model is the second filter: it is told to give partial answers whenever a source is relevant, and to refuse only when none is. On the first set of test questions, 0.5 answered every real question and refused every off-topic one.
 
-Document text is treated as untrusted: it is wrapped in tags it cannot close, and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; it keeps its title and excerpt even after the document is deleted. Limits: each person can ask 20 questions a minute, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours, shared by everyone in it. Going over either returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted, but no conversation or message is saved.
+**Search index.** Migration `0010` adds an HNSW index on the vectors, for cosine distance. PostgreSQL uses it only when it expects it to be faster, so small workspaces keep the exact search. An HNSW index applies the workspace and Ready filters after finding the nearest vectors, which could return too few sections. The search therefore turns on pgvector's iterative scan (`hnsw.iterative_scan = strict_order`, pgvector 0.8 or later) for its own transaction, so it keeps reading until enough sections pass the filters. A PostgreSQL test (it needs pgvector) checks that the indexed search returns the same sections as an exact one.
+
+**Short sections.** When a document is split, sections under 80 characters (a heading on its own, a page footer) are joined to a neighbour from the same page or heading. To apply a change in splitting to documents that are already Ready, run `python -m app.services.embed_missing --all --queue` with the worker running.
+
+**Privacy.** People can delete their own conversations. When a document is deleted, the text its answers quoted is cleared; the answers keep the document's title and show "Document deleted". Usage rows are kept, because they record cost, not content.
+
+Document text is treated as untrusted: it is wrapped in tags it cannot close (look-alike and invisible characters are normalised first, so disguised tags are caught too), and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; if the document is deleted later, it keeps its title but its excerpt is cleared. Limits: each person can ask 20 questions a minute, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours, shared by everyone in it. Going over either returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted, but no conversation or message is saved.
 
 ## Run the API
 
@@ -231,6 +239,21 @@ $env:TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:5432/supportai_test?ss
 python -m pytest tests/postgres
 Remove-Item Env:TEST_DATABASE_URL
 ```
+
+Plain PostgreSQL has no pgvector, so the vector migrations (`0008`, `0010`) are skipped and the vector tests report "skipped". To run everything, use a Supabase test project:
+
+1. In Supabase, create a new free project (for example `supportai-test`). Never use the application's project: the tests create and drop every table.
+2. In that project, open **Connect** and copy the **Session pooler** connection string. Replace `[YOUR-PASSWORD]` with the test project's database password.
+3. In PowerShell, from `server/`, set the variable for this terminal only. Never put it in `.env`:
+
+   ```powershell
+   $env:TEST_DATABASE_URL = "<the test project's session pooler string>"
+   python -m pytest tests/postgres -rs
+   Remove-Item Env:TEST_DATABASE_URL
+   ```
+
+   `-rs` lists anything skipped. With pgvector present, nothing should be skipped.
+4. The run leaves the project empty again. Keep the project for future runs, or pause it in Supabase when you're not using it.
 
 ## Current boundary
 

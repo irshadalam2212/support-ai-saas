@@ -9,12 +9,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceAccess, require_workspace_scope
 from app.db.session import get_db
+from app.models.ai import AIMessageSource
 from app.models.knowledge import DocumentChunk, KnowledgeSource
 from app.models.profile import Profile
 from app.schemas.knowledge import (
@@ -295,6 +296,12 @@ def delete_source(
     source = _get_source(db, access.workspace.id, source_id)
     path = source.storage_path
     # The database goes first: once the row is gone, a running worker stops using it.
+    # Answers keep the document's title, but the text they quoted from it is removed.
+    db.execute(
+        update(AIMessageSource)
+        .where(AIMessageSource.workspace_id == access.workspace.id, AIMessageSource.source_id == source.id)
+        .values(excerpt="")
+    )
     db.execute(
         delete(DocumentChunk).where(
             DocumentChunk.workspace_id == access.workspace.id, DocumentChunk.source_id == source.id

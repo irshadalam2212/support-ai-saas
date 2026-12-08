@@ -13,7 +13,9 @@ balance between finding real answers and refusing questions the documents don't
 cover.
 
 Searching uses the API's restricted login and Row Level Security, so it sees
-exactly what the assistant sees. Nothing is saved. Each question costs one
+exactly what the assistant sees. Only its Gemini usage is saved, in
+ai_usage_logs with no user (people's questions always have one), so the cost is
+visible and counts towards the workspace's daily limit. Each question costs one
 embedding call, plus one answer call with --answers.
 """
 
@@ -23,7 +25,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
@@ -35,6 +37,7 @@ from app.core.config import get_settings
 from app.db.session import build_sqlalchemy_url
 from app.db.workspace_context import use_workspace
 from app.models import ai, knowledge, profile, support, workspace  # noqa: F401  (every table)
+from app.models.ai import AIUsageLog
 from app.models.knowledge import KnowledgeSource
 from app.models.workspace import Workspace
 
@@ -148,6 +151,16 @@ def _with_retries(call: Callable, sleep: Callable[[float], None]):
             sleep(RETRY_WAIT_SECONDS)
 
 
+def _log_usage(db: Session, workspace_id: UUID, operation: str, model: str, generation=None) -> None:
+    """Record one Gemini call made by this tool. No user: that marks it as an evaluation run."""
+    db.add(AIUsageLog(
+        id=uuid4(), workspace_id=workspace_id, user_id=None, operation=operation, model=model, item_count=1,
+        input_tokens=generation.input_tokens if generation else None,
+        output_tokens=generation.output_tokens if generation else None,
+    ))
+    db.commit()
+
+
 def score_questions(
     db: Session, gemini: GeminiClient, workspace_id: UUID, questions: Sequence[EvalQuestion], *,
     top_k: int, sleep: Callable[[float], None] = time.sleep,
@@ -155,6 +168,7 @@ def score_questions(
     results = []
     for item in questions:
         vector = _with_retries(lambda: gemini.embed_query(item.question), sleep)
+        _log_usage(db, workspace_id, "EMBED_QUERY", gemini.embedding_model)
         # No threshold here: every score is needed to compare thresholds.
         sections = search_sections(db, workspace_id, vector, model=gemini.embedding_model, top_k=top_k, min_similarity=-1.0)
         db.rollback()
@@ -217,6 +231,9 @@ def check_answers(
         composed = _with_retries(
             lambda: compose_answer(db, gemini, rag, workspace_id=workspace_id, question=item.question), sleep
         )
+        _log_usage(db, workspace_id, "EMBED_QUERY", gemini.embedding_model)
+        if composed.generation is not None:
+            _log_usage(db, workspace_id, "GENERATE_ANSWER", composed.generation.model, composed.generation)
         cited = frozenset(composed.sections[rank - 1].document_title.lower() for rank in composed.cited)
         checks.append(AnswerCheck(item, composed.text, composed.found, composed.grounded, cited))
     return checks

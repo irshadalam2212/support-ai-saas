@@ -357,6 +357,33 @@ def test_deleting_removes_the_document_its_sections_and_its_file(api):
     assert api.call("GET", f"/{source['id']}").status_code == 404
 
 
+def test_deleting_a_document_removes_the_text_it_quoted_in_assistant_answers(api):
+    from app.models.ai import AIConversation, AIMessage, AIMessageSource
+
+    gone, kept = api.add(), api.add()
+    owner = api.users["a", "OWNER"]
+    with Session(api.engine) as db:
+        conversation, answer = uuid4(), uuid4()
+        db.add(AIConversation(id=conversation, workspace_id=api.workspace, created_by=owner, title="Refunds?"))
+        db.flush()
+        db.add(AIMessage(id=answer, workspace_id=api.workspace, conversation_id=conversation, role="ASSISTANT", content="Five days [1].", grounded=True))
+        db.flush()
+        for rank, source in enumerate((gone, kept), start=1):
+            db.add(AIMessageSource(
+                id=uuid4(), workspace_id=api.workspace, message_id=answer, source_id=UUID(source["id"]), rank=rank,
+                similarity=0.8, cited=True, document_title=source["title"], excerpt=f"quoted from {source['title']}",
+            ))
+        db.commit()
+
+    assert api.call("DELETE", f"/{gone['id']}").status_code == 204
+    with Session(api.engine) as db:
+        rows = {row.rank: row for row in db.scalars(select(AIMessageSource))}
+        assert rows[1].excerpt == "" and rows[1].document_title == gone["title"]
+        assert rows[2].excerpt == f"quoted from {kept['title']}"
+        # The answer itself is kept.
+        assert db.scalar(select(AIMessage.content)) == "Five days [1]."
+
+
 def test_the_document_is_deleted_even_if_its_file_cannot_be(api):
     source = api.add()
     api.fake.fail_with = 500

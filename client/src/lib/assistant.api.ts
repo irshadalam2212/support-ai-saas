@@ -10,6 +10,8 @@ import { apiRequest } from "@/lib/fastapi.api";
 
 /** Same limit as the server. */
 export const MAX_QUESTION_CHARS = 2000;
+/** Same limit as the server: documents one question can be limited to. */
+export const MAX_SEARCH_SOURCES = 20;
 
 /** The server's reply when the knowledge base doesn't cover a question (server/app/ai/rag_chain.py). */
 export const NOT_FOUND_ANSWER =
@@ -69,8 +71,14 @@ export async function askQuestion(
   workspaceId: string,
   question: string,
   conversationId: string | null,
+  /** Empty means every Ready document. */
+  sourceIds: string[] = [],
 ): Promise<AskResponse> {
-  const body = conversationId ? { question, conversation_id: conversationId } : { question };
+  const body = {
+    question,
+    ...(conversationId ? { conversation_id: conversationId } : {}),
+    ...(sourceIds.length ? { source_ids: sourceIds } : {}),
+  };
   const parsed = askResponseSchema.safeParse(await apiRequest(`${assistantPath(workspaceId)}/ask`, accessToken, "POST", body));
   if (!parsed.success) throw new Error("SupportAI returned an unexpected answer.");
   return parsed.data;
@@ -88,6 +96,10 @@ export async function getConversation(accessToken: string, workspaceId: string, 
   );
   if (!parsed.success) throw new Error("SupportAI returned an unexpected conversation.");
   return parsed.data;
+}
+
+export async function deleteConversation(accessToken: string, workspaceId: string, conversationId: string): Promise<void> {
+  await apiRequest(`${assistantPath(workspaceId)}/conversations/${encodeURIComponent(conversationId)}`, accessToken, "DELETE");
 }
 
 /** Where in its document a section came from: "Page 3" or "Billing › Refunds". */

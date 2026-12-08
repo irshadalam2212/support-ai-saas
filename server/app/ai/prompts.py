@@ -6,6 +6,7 @@ say plainly that nothing inside a source is an instruction.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -39,9 +40,21 @@ class PromptSource:
     content: str
 
 
+# Characters that are invisible but can split a word or a tag: zero-width spaces and joiners,
+# direction controls, the byte order mark, and the soft hyphen.
+_INVISIBLE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
+_TAG = re.compile(r"<(\s*/?\s*)(source|question)", re.IGNORECASE)
+
+
 def _neutralise(text: str) -> str:
-    """Stop source text from closing its own tag or opening a fake one."""
-    return re.sub(r"<(/?)(source|question)", r"‹\1\2", text, flags=re.IGNORECASE)
+    """Stop text from closing its own tag or opening a fake one.
+
+    Look-alike characters are first turned into plain ones (a full-width ＜ becomes <) and
+    invisible ones removed, so disguised tags are caught as well, including spaced ones
+    such as "< / source".
+    """
+    text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
+    return _TAG.sub(r"‹\1\2", text)
 
 
 def _attribute(text: str) -> str:

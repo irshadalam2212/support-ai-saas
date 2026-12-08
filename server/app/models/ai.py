@@ -31,6 +31,8 @@ from app.db.base import Base
 MESSAGE_ROLES = ("USER", "ASSISTANT")
 USAGE_OPERATIONS = ("EMBED_DOCUMENT", "EMBED_QUERY", "GENERATE_ANSWER")
 MAX_QUESTION_CHARS = 2000
+# Documents a question can be limited to.
+MAX_SEARCH_SOURCES = 20
 
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:

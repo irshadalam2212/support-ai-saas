@@ -85,6 +85,34 @@ def test_documents_stay_inside_their_workspace(kb):
     assert api.call(owner_b, "GET", base_a).status_code == 404
 
 
+def test_deleting_a_document_clears_what_answers_quoted_from_it(kb, database):
+    from sqlalchemy import text
+
+    api, _, _ = kb
+    owner, workspace_id, base = _setup(api)
+    source = _upload(owner, base, "refunds.md", f"# Refunds {uuid4()}".encode()).json()
+    conversation, answer = uuid4(), uuid4()
+    with database.owner.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO public.ai_conversations (id, workspace_id, created_by, title) VALUES (:c, :w, :u, 'Refunds?')"
+        ), {"c": conversation, "w": workspace_id, "u": owner["id"]})
+        connection.execute(text(
+            "INSERT INTO public.ai_messages (id, workspace_id, conversation_id, role, content, grounded) "
+            "VALUES (:a, :w, :c, 'ASSISTANT', 'Five days [1].', true)"
+        ), {"a": answer, "c": conversation, "w": workspace_id})
+        connection.execute(text(
+            "INSERT INTO public.ai_message_sources (id, workspace_id, message_id, source_id, rank, similarity, cited, "
+            "document_title, excerpt) VALUES (:id, :w, :a, :s, 1, 0.8, true, 'Refunds', 'Five days.')"
+        ), {"id": uuid4(), "w": workspace_id, "a": answer, "s": source["id"]})
+
+    assert api.call(owner, "DELETE", f"{base}/{source['id']}").status_code == 204
+    detail = api.call(owner, "GET", f"/workspaces/{workspace_id}/assistant/conversations/{conversation}").json()
+    [quoted] = detail["messages"][0]["sources"]
+    assert (quoted["excerpt"], quoted["source_id"], quoted["document_title"]) == ("", None, "Refunds")
+    assert api.call(owner, "DELETE", f"/workspaces/{workspace_id}/assistant/conversations/{conversation}").status_code == 204
+    assert api.call(owner, "GET", f"/workspaces/{workspace_id}/assistant/conversations").json() == {"items": []}
+
+
 def test_processing_works_under_row_level_security(kb, pgvector):
     database = pgvector
     from sqlalchemy import text

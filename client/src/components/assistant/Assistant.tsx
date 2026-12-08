@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Check, Copy, History, LoaderCircle, MessageSquarePlus, PlugZap, SearchX, SendHorizontal, TriangleAlert } from "lucide-react";
+import { Bot, Check, Copy, History, LoaderCircle, MessageSquarePlus, PlugZap, SearchX, SendHorizontal, Trash2, TriangleAlert } from "lucide-react";
 
 import AnswerSources from "@/components/assistant/AnswerSources";
 import AnswerText from "@/components/assistant/AnswerText";
 import ConversationList from "@/components/assistant/ConversationList";
+import DocumentPicker from "@/components/assistant/DocumentPicker";
 import { useAuth } from "@/components/auth/AuthContext";
+import ConfirmDialog from "@/components/shared/ConfirmDialog";
 import EmptyState from "@/components/shared/EmptyState";
 import ErrorState from "@/components/shared/ErrorState";
 import LoadingState from "@/components/shared/LoadingState";
@@ -19,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
 import {
   askQuestion,
+  deleteConversation,
   getConversation,
   listConversations,
   MAX_QUESTION_CHARS,
@@ -28,7 +31,7 @@ import {
   type ConversationDetail,
 } from "@/lib/assistant.api";
 import type { WorkspaceSummary } from "@/lib/fastapi.api";
-import { isNotConnected } from "@/lib/knowledge.api";
+import { isNotConnected, listSources } from "@/lib/knowledge.api";
 import { cn } from "@/lib/utils";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -145,6 +148,9 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
   const conversationId = requested && UUID.test(requested) ? requested : null;
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  // Documents the next questions are limited to; empty means all of them.
+  const [chosenSources, setChosenSources] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listKey = ["assistant", workspace.id, "conversations"];
@@ -158,6 +164,15 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
   });
   const notConnected = isNotConnected(listQuery.error);
 
+  const documentsQuery = useQuery({
+    queryKey: ["knowledge", workspace.id, "ready-for-assistant"],
+    queryFn: () => listSources(token!, workspace.id, { q: "", status: "READY", page: 1, pageSize: 100 }),
+    enabled: Boolean(token) && !notConnected,
+  });
+  const readyDocuments = documentsQuery.data?.items ?? [];
+  // A chosen document that has since been deleted or re-processed is dropped from the choice.
+  const sourceIds = chosenSources.filter((id) => readyDocuments.some((d) => d.id === id));
+
   const detailQuery = useQuery({
     queryKey: detailKey(conversationId ?? "none"),
     queryFn: () => getConversation(token!, workspace.id, conversationId!),
@@ -166,7 +181,7 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
   });
 
   const askMutation = useMutation({
-    mutationFn: (question: string) => askQuestion(token!, workspace.id, question, conversationId),
+    mutationFn: (question: string) => askQuestion(token!, workspace.id, question, conversationId, sourceIds),
     onSuccess: (result) => {
       const key = detailKey(result.conversation_id);
       queryClient.setQueryData<ConversationDetail>(key, (current) =>
@@ -185,9 +200,20 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
       }
       void queryClient.invalidateQueries({ queryKey: listKey });
     },
-    onError: (_error, question) => {
+    onError: (error, question) => {
       // Give the question back so it can be sent again or changed.
       setDraft((current) => current || question);
+      if (error instanceof ApiError && error.status === 422) void documentsQuery.refetch();
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => deleteConversation(token!, workspace.id, id),
+    onSuccess: () => {
+      setDeleteOpen(false);
+      // Replaced, not added, so Back does not return to the deleted conversation.
+      setSearchParams({}, { replace: true });
+      void queryClient.invalidateQueries({ queryKey: listKey });
     },
   });
 
@@ -300,9 +326,23 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
                 <History aria-hidden="true" />
                 History
               </Button>
-              <Button variant="outline" onClick={() => openConversation(null)} disabled={askMutation.isPending || !conversationId}>
+              {conversationId && detailQuery.isSuccess && (
+                <Button
+                  variant="outline"
+                  onClick={() => { deleteMutation.reset(); setDeleteOpen(true); }}
+                  disabled={askMutation.isPending}
+                  aria-label="Delete conversation"
+                >
+                  <Trash2 aria-hidden="true" />
+                  <span className="hidden sm:inline">Delete</span>
+                </Button>
+              )}
+              <Button variant="outline" onClick={() => openConversation(null)} disabled={askMutation.isPending || !conversationId}
+                aria-label="New conversation"
+              >
                 <MessageSquarePlus aria-hidden="true" />
-                New conversation
+                <span className="sm:hidden">New</span>
+                <span className="hidden sm:inline">New conversation</span>
               </Button>
             </>
           )
@@ -361,14 +401,36 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
                   {askMutation.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <SendHorizontal aria-hidden="true" />}
                 </Button>
               </div>
-              <p id="assistant-question-help" className={cn("text-xs text-muted-foreground", tooLong ? "text-destructive" : "hidden sm:block")}>
-                {tooLong
-                  ? `${draft.length.toLocaleString()} / ${MAX_QUESTION_CHARS.toLocaleString()} characters. Shorten your question.`
-                  : "Enter to send, Shift+Enter for a new line. Only you can see your conversations."}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <DocumentPicker
+                  documents={readyDocuments}
+                  selected={sourceIds}
+                  onChange={setChosenSources}
+                  disabled={askMutation.isPending}
+                />
+                <p id="assistant-question-help" className={cn("text-xs text-muted-foreground", tooLong ? "text-destructive" : "hidden sm:block")}>
+                  {tooLong
+                    ? `${draft.length.toLocaleString()} / ${MAX_QUESTION_CHARS.toLocaleString()} characters. Shorten your question.`
+                    : "Enter to send, Shift+Enter for a new line. Only you can see your conversations."}
+                </p>
+              </div>
             </form>
           </Card>
         </div>
+      )}
+
+      {conversationId && (
+        <ConfirmDialog
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          title="Delete this conversation?"
+          description="Its questions, answers, and quoted sources are removed for good. Your documents are not affected."
+          confirmLabel="Delete conversation"
+          destructive
+          pending={deleteMutation.isPending}
+          error={deleteMutation.error?.message}
+          onConfirm={() => deleteMutation.mutate(conversationId)}
+        />
       )}
 
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>

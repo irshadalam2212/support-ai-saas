@@ -14,6 +14,7 @@ No database transaction is held open while Gemini is working.
 
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ from app.ai.gemini import AIRejected, AIUnavailable, GeminiClient, Generation
 from app.ai.prompts import NOT_IN_SOURCES, SYSTEM_PROMPT, PromptSource, build_prompt, describe_location
 from app.ai.retriever import RetrievedSection, search_sections
 from app.models.ai import AIConversation, AIMessage, AIMessageSource, AIUsageLog
+from app.models.knowledge import KnowledgeSource
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +112,21 @@ def _reserve(db: Session, workspace_id: UUID, user_id: UUID, model: str, daily_l
     db.commit()
 
 
+def _check_sources(db: Session, workspace_id: UUID, source_ids: Sequence[UUID]) -> None:
+    """Every chosen document must be a Ready document in this workspace."""
+    found = db.scalar(
+        select(func.count())
+        .select_from(KnowledgeSource)
+        .where(
+            KnowledgeSource.workspace_id == workspace_id,
+            KnowledgeSource.id.in_(list(source_ids)),
+            KnowledgeSource.status == "READY",
+        )
+    )
+    if found != len(set(source_ids)):
+        raise AssistantError("Some of the chosen documents aren't available. Choose again.", 422)
+
+
 def clean_citations(answer: str, source_count: int) -> tuple[str, set[int]]:
     """Keep citations that point at a provided source; drop any the model made up."""
     cited: set[int] = set()
@@ -140,7 +157,8 @@ class ComposedAnswer:
 
 
 def compose_answer(
-    db: Session, gemini: GeminiClient, rag: RagSettings, *, workspace_id: UUID, question: str
+    db: Session, gemini: GeminiClient, rag: RagSettings, *, workspace_id: UUID, question: str,
+    source_ids: Sequence[UUID] | None = None,
 ) -> ComposedAnswer:
     """Search and answer without saving anything. Gemini errors propagate.
 
@@ -150,7 +168,7 @@ def compose_answer(
     question_vector = gemini.embed_query(question)
     sections: list[RetrievedSection] = search_sections(
         db, workspace_id, question_vector,
-        model=gemini.embedding_model, top_k=rag.top_k, min_similarity=rag.min_similarity,
+        model=gemini.embedding_model, top_k=rag.top_k, min_similarity=rag.min_similarity, source_ids=source_ids,
     )
     db.rollback()
     if not sections:
@@ -179,12 +197,17 @@ def answer_question(
     user_id: UUID,
     question: str,
     conversation_id: UUID | None = None,
+    source_ids: Sequence[UUID] | None = None,
 ) -> tuple[AIConversation, AIMessage, AIMessage, list[AIMessageSource]]:
     existing = _conversation(db, workspace_id, user_id, conversation_id) if conversation_id else None
+    if source_ids:
+        _check_sources(db, workspace_id, source_ids)
     _reserve(db, workspace_id, user_id, gemini.embedding_model, rag.daily_limit)
 
     try:
-        composed = compose_answer(db, gemini, rag, workspace_id=workspace_id, question=question)
+        composed = compose_answer(
+            db, gemini, rag, workspace_id=workspace_id, question=question, source_ids=source_ids
+        )
     except (AIUnavailable, AIRejected) as error:
         # The reason goes to the server log for whoever runs it; people get a plain message.
         logger.warning("Assistant could not answer: %s", error)

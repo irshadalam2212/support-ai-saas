@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models.ai import MAX_QUESTION_CHARS
+from app.models.ai import MAX_QUESTION_CHARS, MAX_SEARCH_SOURCES
 
 
 class AskRequest(BaseModel):
@@ -12,6 +12,13 @@ class AskRequest(BaseModel):
 
     question: str = Field(max_length=MAX_QUESTION_CHARS)
     conversation_id: UUID | None = None
+    # Search only these documents; omit to search every Ready document.
+    source_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=MAX_SEARCH_SOURCES)
+
+    @field_validator("source_ids")
+    @classmethod
+    def no_repeats(cls, value: list[UUID] | None) -> list[UUID] | None:
+        return list(dict.fromkeys(value)) if value else value
 
     @field_validator("question")
     @classmethod
@@ -27,6 +34,7 @@ class AnswerSource(BaseModel):
     cited: bool
     similarity: float
     document_title: str
+    # Empty once the document has been deleted.
     excerpt: str
     location: dict[str, Any]
     # Null once the document has been deleted; the title and excerpt remain.

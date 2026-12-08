@@ -108,7 +108,8 @@ def test_the_api_sees_only_the_chosen_workspace(api_engine, tenants, table):
         "DELETE FROM public.ai_message_sources",
         "UPDATE public.ai_usage_logs SET input_tokens = 0",
         "DELETE FROM public.ai_usage_logs",
-        "DELETE FROM public.ai_conversations",
+        # Only the quoted excerpt of a source may be changed (cleared when its document goes).
+        "UPDATE public.ai_message_sources SET document_title = 'Edited'",
     ],
 )
 def test_the_record_of_answers_and_usage_cannot_be_rewritten(api_engine, tenants, statement):
@@ -272,3 +273,78 @@ def test_questions_sent_at_the_same_moment_cannot_pass_the_limit_together(tenant
             {"u": tenant["owner"]},
         ).scalar()
     assert counted == QUESTIONS_PER_MINUTE
+
+
+def _count(connection, table: str) -> int:
+    return connection.execute(text(f"SELECT count(*) FROM public.{table}")).scalar()
+
+
+def test_deleting_a_conversation_removes_its_messages_and_sources_in_this_workspace_only(database, tenants, api_engine):
+    a, b = tenants
+    with api_engine.begin() as connection:
+        _scope(connection, a)
+        # Another workspace's conversation is invisible, so nothing is deleted.
+        assert connection.execute(text("DELETE FROM public.ai_conversations WHERE id = :id"), {"id": b["conversation"]}).rowcount == 0
+        assert connection.execute(text("DELETE FROM public.ai_conversations WHERE id = :id"), {"id": a["conversation"]}).rowcount == 1
+    with database.owner.connect() as connection:
+        remaining = {
+            table: {row[0] for row in connection.execute(text(f"SELECT workspace_id FROM public.{table}"))}
+            for table in ("ai_conversations", "ai_messages", "ai_message_sources", "ai_usage_logs")
+        }
+    assert remaining["ai_conversations"] == remaining["ai_messages"] == remaining["ai_message_sources"] == {b["workspace"]}
+    # Usage is a record of cost, not of the conversation, so it stays.
+    assert remaining["ai_usage_logs"] == {a["workspace"], b["workspace"]}
+
+
+def test_the_api_can_clear_quoted_excerpts_in_this_workspace_only(database, tenants, api_engine):
+    a, b = tenants
+    with api_engine.begin() as connection:
+        _scope(connection, a)
+        assert connection.execute(text("UPDATE public.ai_message_sources SET excerpt = ''")).rowcount == 1
+    with database.owner.connect() as connection:
+        excerpts = dict(connection.execute(text("SELECT workspace_id, excerpt FROM public.ai_message_sources")).all())
+    assert excerpts == {a["workspace"]: "", b["workspace"]: "Refunds take five days."}
+
+
+def test_indexed_search_returns_the_same_sections_as_an_exact_search(pgvector, tenants, api_engine):
+    """With the HNSW index forced on, closer sections in another workspace must not crowd these out."""
+    from app.ai.retriever import search_sections
+
+    a, b = tenants
+    with database_owner(pgvector) as connection:
+        connection.execute(text("UPDATE public.knowledge_sources SET status = 'READY'"))
+        connection.execute(text("DELETE FROM public.document_chunks"))
+    # Workspace B has many sections very close to the question; workspace A has a few further away.
+    for tenant, count, base in ((b, 300, 0.02), (a, 8, 0.6)):
+        with Session(api_engine) as db:
+            use_workspace(db, tenant["workspace"])
+            for index in range(count):
+                db.add(DocumentChunk(
+                    id=uuid4(), workspace_id=tenant["workspace"], source_id=tenant["source"], chunk_index=index,
+                    content=f"{tenant['workspace']} {index}", char_count=10, chunk_metadata={},
+                    embedding=_unit(1, base + index * 0.01), embedding_model="m",
+                ))
+            db.commit()
+    with database_owner(pgvector) as connection:
+        connection.execute(text("ANALYZE public.document_chunks"))
+
+    def search(force_index: bool):
+        with Session(api_engine) as db:
+            use_workspace(db, a["workspace"])
+            db.execute(text(f"SET LOCAL enable_seqscan = {'off' if force_index else 'on'}"))
+            db.execute(text(f"SET LOCAL enable_indexscan = {'on' if force_index else 'off'}"))
+            found = search_sections(db, a["workspace"], _unit(1, 0), model="m", top_k=6, min_similarity=-1)
+            plan = " | ".join(row[0] for row in db.execute(text(
+                "EXPLAIN SELECT id FROM public.document_chunks ORDER BY embedding OPERATOR(extensions.<=>) "
+                "'[" + ",".join(str(v) for v in _unit(1, 0)) + "]'::extensions.vector LIMIT 6"
+            )))
+            return [s.chunk_id for s in found], plan
+
+    indexed, plan = search(force_index=True)
+    exact, _ = search(force_index=False)
+    assert "ix_document_chunks_embedding_hnsw" in plan
+    assert len(indexed) == 6 and indexed == exact
+
+
+def database_owner(database):
+    return database.owner.begin()

@@ -44,7 +44,7 @@ function SourceItem({ source, open, highlighted, onToggle }: {
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{source.document_title}</span>
           <span className="block truncate text-xs text-muted-foreground">
-            {[location, `${Math.round(source.similarity * 100)}% match`, source.source_id ? null : "Document deleted"]
+            {[location, `${Math.round(source.similarity * 100)}% match`, source.source_id && source.excerpt ? null : "Document deleted"]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -53,7 +53,11 @@ function SourceItem({ source, open, highlighted, onToggle }: {
       </button>
       {open && (
         <div id={panelId} className="border-t px-3 py-2.5">
-          <p className="max-h-56 overflow-y-auto text-xs leading-5 whitespace-pre-wrap text-muted-foreground">{source.excerpt}</p>
+          {source.excerpt ? (
+            <p className="max-h-56 overflow-y-auto text-xs leading-5 whitespace-pre-wrap text-muted-foreground">{source.excerpt}</p>
+          ) : (
+            <p className="text-xs text-muted-foreground italic">The document was deleted, so the text quoted from it is no longer kept.</p>
+          )}
         </div>
       )}
     </li>

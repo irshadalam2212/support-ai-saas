@@ -1,8 +1,8 @@
 """Tests against a real PostgreSQL server. Skipped unless TEST_DATABASE_URL is set.
 
 The database must be disposable and must not contain the application tables.
-Without pgvector (plain local PostgreSQL), migrations stop before the vector
-column and vector tests are skipped; a Supabase test project runs everything.
+Without pgvector (plain local PostgreSQL), the vector migrations are skipped
+(see WITHOUT_PGVECTOR) and vector tests are skipped; a Supabase test project runs everything.
 The real migrations are applied, then reverted. On plain PostgreSQL the parts
 that Supabase normally provides (the auth schema and browser roles) are created
 first and removed afterwards; on an empty Supabase test project they already exist.
@@ -26,8 +26,11 @@ from app.db.session import build_sqlalchemy_url
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 BROWSER_ROLES = ("anon", "authenticated", "service_role")
-# The last migration that does not need pgvector.
-WITHOUT_PGVECTOR = "0007_ai_conversations"
+# Migrations around the two that need pgvector (0008 and 0010). Without pgvector,
+# 0008 is recorded as applied without running it, so 0009 can still be tested.
+BEFORE_VECTORS = "0007_ai_conversations"
+VECTOR_COLUMN = "0008_document_embeddings"
+WITHOUT_PGVECTOR = "0009_ai_history_privacy"
 
 
 def _refuse_application_database(test_url: str) -> None:
@@ -158,7 +161,12 @@ def database():
         created = _create_supabase_stand_in(connection)
 
     try:
-        _migrate(test_url, command.upgrade, "head" if db.has_pgvector else WITHOUT_PGVECTOR)
+        if db.has_pgvector:
+            _migrate(test_url, command.upgrade, "head")
+        else:
+            _migrate(test_url, command.upgrade, BEFORE_VECTORS)
+            _migrate(test_url, command.stamp, VECTOR_COLUMN)
+            _migrate(test_url, command.upgrade, WITHOUT_PGVECTOR)
         with db.owner.begin() as connection:
             # Lets the test connection switch into the API role.
             connection.execute(text("GRANT supportai_app TO CURRENT_USER"))
@@ -170,6 +178,9 @@ def database():
                     connection.execute(text(f"DELETE FROM public.{table}"))
             for user_id in db.users:
                 connection.execute(text("DELETE FROM auth.users WHERE id = :id"), {"id": user_id})
+        if not db.has_pgvector:
+            _migrate(test_url, command.downgrade, VECTOR_COLUMN)
+            _migrate(test_url, command.stamp, BEFORE_VECTORS)
         _migrate(test_url, command.downgrade, "base")
         with db.owner.begin() as connection:
             if not had_version_table:

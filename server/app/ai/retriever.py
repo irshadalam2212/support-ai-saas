@@ -1,10 +1,11 @@
 """Finding the sections most likely to answer a question, in one workspace only."""
 
 from dataclasses import dataclass
+from collections.abc import Collection
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.db.vector import cosine_distance, query_vector
@@ -29,15 +30,21 @@ def search_sections(
     model: str,
     top_k: int,
     min_similarity: float,
+    source_ids: Collection[UUID] | None = None,
 ) -> list[RetrievedSection]:
     """The closest sections by cosine similarity, best first, above the threshold.
 
     Row Level Security already limits the session to the workspace; the explicit
     filter keeps the query correct on its own. Only Ready documents and vectors
     from the configured model are searched, so models are never mixed.
+    `source_ids` limits the search to those documents.
     """
+    if db.get_bind().dialect.name == "postgresql":
+        # With the HNSW index (migration 0010), keep scanning until top_k rows pass the
+        # filters below, in exact distance order. Lasts until the transaction ends.
+        db.execute(text("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)"))
     distance = cosine_distance(DocumentChunk.embedding, query_vector(question_vector, EMBEDDING_DIMENSIONS))
-    rows = db.execute(
+    query = (
         select(
             DocumentChunk.id,
             DocumentChunk.source_id,
@@ -56,9 +63,13 @@ def search_sections(
             DocumentChunk.embedding_model == model,
             DocumentChunk.embedding.is_not(None),
         )
-        .order_by(distance, DocumentChunk.id)
+        # Distance alone: an HNSW index can only provide this order.
+        .order_by(distance)
         .limit(top_k)
-    ).all()
+    )
+    if source_ids is not None:
+        query = query.where(DocumentChunk.source_id.in_(list(source_ids)))
+    rows = db.execute(query).all()
     return [
         RetrievedSection(
             chunk_id=row.id,

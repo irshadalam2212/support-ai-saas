@@ -22,7 +22,7 @@ from app.services.knowledge_processing import (
     TryAgainLater,
     process_source,
 )
-from app.services.knowledge_text import CHUNK_SIZE, UnreadableDocument, split_document
+from app.services.knowledge_text import CHUNK_SIZE, MIN_SECTION_CHARS, Section, UnreadableDocument, _merge_short, split_document
 from app.services.storage import SupabaseStorage
 from app.workers import tasks
 from app.workers.celery_app import broker_settings
@@ -63,12 +63,50 @@ def test_long_text_is_split_into_overlapping_sections_of_limited_size():
     sentences = [f"Sentence number {n} explains one rule of the refund policy." for n in range(200)]
     sections = split_document("text/plain", " ".join(sentences).encode())
     assert len(sections) > 10
-    assert all(len(s.content) <= CHUNK_SIZE for s in sections)
+    # A very short last piece may be joined on.
+    assert all(len(s.content) <= CHUNK_SIZE + MIN_SECTION_CHARS for s in sections)
     # Neighbouring sections share some text, so no rule is cut off from its context.
     assert all(a.content[-40:] in (a.content + b.content) and set(a.content.split()) & set(b.content.split())
                for a, b in zip(sections, sections[1:]))
     joined = " ".join(s.content for s in sections)
     assert all(sentence in joined for sentence in sentences)
+
+
+LONG = "x" * MIN_SECTION_CHARS
+
+
+def _s(content, **metadata):
+    return Section(content, metadata)
+
+
+def test_a_short_heading_joins_the_section_after_it():
+    merged = _merge_short([_s("GIT MERGE REQUEST", page=5), _s(LONG, page=5), _s(LONG + "y", page=5)])
+    assert merged == [_s(f"GIT MERGE REQUEST\n\n{LONG}", page=5), _s(LONG + "y", page=5)]
+
+
+def test_a_short_last_piece_joins_the_section_before_it():
+    assert _merge_short([_s(LONG, page=1), _s("Footer 1", page=1)]) == [_s(f"{LONG}\n\nFooter 1", page=1)]
+
+
+def test_short_sections_never_join_another_page_or_heading():
+    sections = [_s("Page 1 end", page=1), _s(LONG, page=2), _s("Tiny", headings=["A"]), _s(LONG, headings=["B"])]
+    assert _merge_short(sections) == sections
+
+
+def test_several_short_sections_in_a_row_join_together():
+    merged = _merge_short([_s("One", page=1), _s("Two", page=1), _s(LONG, page=1)])
+    assert merged == [_s(f"One\n\nTwo\n\n{LONG}", page=1)]
+
+
+def test_a_document_that_is_only_short_text_keeps_it():
+    assert _merge_short([_s("Short note.")]) == [_s("Short note.")]
+
+
+def test_split_pdf_pages_join_their_short_heading():
+    page = "GIT MERGE REQUEST\n\n" + "Title format: merge: source to target. " * 30
+    sections = split_document("application/pdf", make_pdf([page]))
+    assert all(len(s.content) >= MIN_SECTION_CHARS for s in sections)
+    assert sections[0].content.startswith("GIT MERGE REQUEST")
 
 
 def test_nul_characters_are_removed_because_postgresql_cannot_store_them():
@@ -466,6 +504,18 @@ def test_backfill_finds_ready_documents_without_current_vectors(bench):
         assert bench.run(source_id) == "READY"
     with Session(bench.engine) as db:
         assert documents_to_embed(db, "gemini-embedding-001") == []
+
+
+def test_all_ready_documents_can_be_prepared_again(bench):
+    from app.services.embed_missing import documents_to_embed
+
+    current = bench.add()
+    bench.run(current)
+    failed = bench.add()
+    bench.run(failed, embedder=None)
+    with Session(bench.engine) as db:
+        assert documents_to_embed(db, "gemini-embedding-001") == []
+        assert {source for _, source, _ in documents_to_embed(db, "gemini-embedding-001", everything=True)} == {current}
 
 
 def test_backfill_puts_a_document_back_when_it_cannot_be_queued(bench):
