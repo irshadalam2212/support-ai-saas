@@ -33,7 +33,11 @@ staff_access = require_workspace_scope("OWNER", "ADMIN", "AGENT")
 
 def get_rag_settings() -> RagSettings:
     settings = get_settings()
-    return RagSettings(top_k=settings.rag_top_k, min_similarity=settings.rag_min_similarity)
+    return RagSettings(
+        top_k=settings.rag_top_k,
+        min_similarity=settings.rag_min_similarity,
+        daily_limit=settings.ai_daily_question_limit,
+    )
 
 
 def _message(message: AIMessage, sources: list[AIMessageSource]) -> AssistantMessage:

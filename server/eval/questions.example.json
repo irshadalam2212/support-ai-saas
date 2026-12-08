@@ -1,0 +1,22 @@
+[
+  {
+    "question": "How long does a refund take?",
+    "expect": ["Refund policy"]
+  },
+  {
+    "question": "Can I return something I bought in the sale?",
+    "expect": ["Refund policy"]
+  },
+  {
+    "question": "How do I reset my password?",
+    "expect": ["Account help", "Getting started"]
+  },
+  {
+    "question": "What is the capital of France?",
+    "expect": []
+  },
+  {
+    "question": "Do you offer a student discount?",
+    "expect": []
+  }
+]

@@ -104,7 +104,22 @@ How an answer is made:
 3. With no sections left, the answer says the knowledge base doesn't cover it, and the chat model is not called.
 4. Otherwise the model answers from those sections only and cites them as `[1]`, `[2]`. Citations to sections it wasn't given are removed. An answer is marked grounded only when it cites a section.
 
-Document text is treated as untrusted: it is wrapped in tags it cannot close, and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; it keeps its title and excerpt even after the document is deleted. Each person can ask 20 questions a minute. When Gemini fails the response is `503` with a plain message, and nothing is saved.
+### Tuning the threshold
+
+`RAG_MIN_SIMILARITY` decides how close a section must be before it is used. If it is too high, real questions get "couldn't find this". If it is too low, unrelated questions get sent to the model. Measure it on your own documents:
+
+1. Copy `eval/questions.example.json` to `eval/questions.json`. Write 15–30 questions the way customers ask them:
+   - Most should be questions your documents answer; put the document title(s) in `expect`.
+   - About a third should be off-topic or not covered; give them `"expect": []`.
+
+   Files in `eval/` other than the example are git-ignored, because they can quote customer documents.
+2. `python -m app.services.evaluate_rag` lists workspaces and their Ready documents.
+3. `python -m app.services.evaluate_rag --workspace <id>` searches only. It shows each question's best scores and, for each threshold from 0.40 to 0.80, how many real questions find their document and how many off-topic ones are refused. It then recommends a value.
+4. Set `RAG_MIN_SIMILARITY` in `.env`, restart the API, and check the answers with `python -m app.services.evaluate_rag --workspace <id> --answers`. Add `--threshold 0.55` to try a value before setting it.
+
+The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees, and it saves nothing. Each question costs one embedding call, plus one answer call with `--answers`. When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
+
+Document text is treated as untrusted: it is wrapped in tags it cannot close, and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; it keeps its title and excerpt even after the document is deleted. Limits: each person can ask 20 questions a minute, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours, shared by everyone in it. Going over either returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted, but no conversation or message is saved.
 
 ## Run the API
 

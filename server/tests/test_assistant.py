@@ -326,32 +326,56 @@ def test_unknown_fields_are_refused(api):
     assert api.call("POST", "/ask", json={"question": "Hi", "workspace_id": str(api.other)}).status_code == 422
 
 
-def test_asking_too_quickly_is_slowed_down(api):
-    conversation_id = api.asked()["conversation_id"]
+def _asked_before(api, count, *, ago, role="AGENT", of="a"):
+    """Record earlier questions the way the assistant counts them."""
     with Session(api.engine) as db:
-        now = datetime.now(UTC)
-        for n in range(QUESTIONS_PER_MINUTE - 1):
-            db.add(AIMessage(
-                id=uuid4(), workspace_id=api.workspace, conversation_id=UUID(conversation_id),
-                role="USER", content=f"q{n}", created_at=now - timedelta(seconds=5),
+        for _ in range(count):
+            db.add(AIUsageLog(
+                id=uuid4(), workspace_id=api.other if of == "b" else api.workspace, user_id=api.users[of, role],
+                operation="EMBED_QUERY", model="gemini-embedding-001", created_at=datetime.now(UTC) - ago,
             ))
         db.commit()
+
+
+def test_asking_too_quickly_is_slowed_down(api):
+    _asked_before(api, QUESTIONS_PER_MINUTE - 1, ago=timedelta(seconds=5))
+    assert api.ask().status_code == 200
     response = api.ask()
     assert response.status_code == 429
     assert "Wait a minute" in response.json()["detail"]
+    assert len(api.gemini.query_calls) == 1
     # Someone else is not affected.
     assert api.ask(role="OWNER").status_code == 200
 
 
 def test_older_questions_do_not_count_towards_the_pace(api):
-    conversation_id = api.asked()["conversation_id"]
-    with Session(api.engine) as db:
-        for n in range(QUESTIONS_PER_MINUTE * 2):
-            db.add(AIMessage(
-                id=uuid4(), workspace_id=api.workspace, conversation_id=UUID(conversation_id),
-                role="USER", content=f"q{n}", created_at=datetime.now(UTC) - timedelta(minutes=2),
-            ))
-        db.commit()
+    _asked_before(api, QUESTIONS_PER_MINUTE * 2, ago=timedelta(minutes=2))
+    assert api.ask().status_code == 200
+
+
+def test_failed_attempts_count_towards_the_pace(api):
+    api.gemini.error = AIUnavailable("busy")
+    for _ in range(QUESTIONS_PER_MINUTE):
+        assert api.ask().status_code == 503
+    api.gemini.error = None
+    assert api.ask().status_code == 429
+
+
+def test_each_workspace_has_a_daily_limit_shared_by_everyone_in_it(api):
+    api.rag = RagSettings(top_k=6, min_similarity=0.3, daily_limit=3)
+    _asked_before(api, 2, ago=timedelta(hours=20), role="ADMIN")
+    assert api.ask(role="AGENT").status_code == 200
+    response = api.ask(role="OWNER")
+    assert response.status_code == 429
+    assert "daily limit" in response.json()["detail"]
+    assert len(api.gemini.query_calls) == 1
+    # Other workspaces have their own allowance.
+    assert api.ask(role="AGENT", of="b").status_code == 200
+
+
+def test_questions_older_than_a_day_do_not_count_towards_the_daily_limit(api):
+    api.rag = RagSettings(top_k=6, min_similarity=0.3, daily_limit=3)
+    _asked_before(api, 10, ago=timedelta(hours=25))
     assert api.ask().status_code == 200
 
 
@@ -359,14 +383,16 @@ def test_older_questions_do_not_count_towards_the_pace(api):
 
 
 @pytest.mark.parametrize("error", [AIUnavailable("busy"), AIRejected("bad key")])
-def test_gemini_problems_give_a_plain_503_and_save_nothing(api, error):
+def test_gemini_problems_give_a_plain_503_and_save_only_the_attempt(api, error):
     api.document(REFUNDS)
     api.gemini.error = error
     response = api.ask()
     assert response.status_code == 503
     assert response.json()["detail"] == "The assistant is unavailable right now. Try again in a moment."
     assert "key" not in response.text
-    assert api.rows(AIConversation) == [] and api.rows(AIMessage) == [] and api.rows(AIUsageLog) == []
+    assert api.rows(AIConversation) == [] and api.rows(AIMessage) == []
+    # The attempt is counted, so failing requests cannot get round the limits.
+    assert [u.operation for u in api.rows(AIUsageLog)] == ["EMBED_QUERY"]
 
 
 def test_a_failure_while_writing_the_answer_saves_nothing(api):

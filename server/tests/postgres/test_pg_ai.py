@@ -237,3 +237,38 @@ def test_vectors_of_the_wrong_size_are_refused(pgvector, tenants):
                 text("UPDATE public.document_chunks SET embedding = '[1,2,3]', embedding_model = 'm' WHERE id = :id"),
                 {"id": a["chunk"]},
             )
+
+
+def test_questions_sent_at_the_same_moment_cannot_pass_the_limit_together(tenants, api_engine):
+    """The limit check and the count are one locked step, so a burst gets exactly the allowance."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.ai.rag_chain import QUESTIONS_PER_MINUTE, AssistantError, _reserve
+
+    tenant = tenants[0]
+    burst = QUESTIONS_PER_MINUTE + 10
+    start = Barrier(burst)
+
+    def ask(_):
+        with Session(api_engine, autoflush=False) as db:
+            use_workspace(db, tenant["workspace"])
+            start.wait()
+            try:
+                _reserve(db, tenant["workspace"], tenant["owner"], "gemini-embedding-001", daily_limit=1000)
+                return 200
+            except AssistantError as error:
+                return error.status
+
+    with ThreadPoolExecutor(max_workers=burst) as pool:
+        outcomes = list(pool.map(ask, range(burst)))
+
+    assert outcomes.count(200) == QUESTIONS_PER_MINUTE
+    assert outcomes.count(429) == 10
+    with api_engine.connect() as connection:
+        _scope(connection, tenant)
+        counted = connection.execute(
+            text("SELECT count(*) FROM public.ai_usage_logs WHERE operation = 'EMBED_QUERY' AND user_id = :u"),
+            {"u": tenant["owner"]},
+        ).scalar()
+    assert counted == QUESTIONS_PER_MINUTE

@@ -6,6 +6,9 @@ above the similarity threshold.  3. If none, say so without calling the model.
 5. Save the question, the answer, every section it was given (and which it
 cited), and the usage.
 
+Before any of that, the per-person and per-workspace limits are checked and the
+question is counted, in one locked step (see _reserve).
+
 No database transaction is held open while Gemini is working.
 """
 
@@ -15,10 +18,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.ai.gemini import AIRejected, AIUnavailable, GeminiClient
+from app.ai.gemini import AIRejected, AIUnavailable, GeminiClient, Generation
 from app.ai.prompts import NOT_IN_SOURCES, SYSTEM_PROMPT, PromptSource, build_prompt, describe_location
 from app.ai.retriever import RetrievedSection, search_sections
 from app.models.ai import AIConversation, AIMessage, AIMessageSource, AIUsageLog
@@ -38,6 +41,8 @@ _CITATION = re.compile(r"\[(\d{1,2})\]")
 class RagSettings:
     top_k: int
     min_similarity: float
+    # Questions per workspace in any 24 hours, across everyone in it.
+    daily_limit: int = 500
 
 
 class AssistantError(Exception):
@@ -66,23 +71,43 @@ def _conversation(db: Session, workspace_id: UUID, user_id: UUID, conversation_i
     return conversation
 
 
-def _check_pace(db: Session, workspace_id: UUID, user_id: UUID) -> None:
-    recent = db.scalar(
-        select(func.count())
-        .select_from(AIMessage)
-        .join(
-            AIConversation,
-            (AIConversation.id == AIMessage.conversation_id) & (AIConversation.workspace_id == AIMessage.workspace_id),
+def _reserve(db: Session, workspace_id: UUID, user_id: UUID, model: str, daily_limit: int) -> None:
+    """Check the limits and record the question's embedding call, as one step, before calling Gemini.
+
+    The count and the new row are committed together while holding a lock for the
+    workspace, so questions sent at the same moment cannot all see room under the
+    limit. The row stays even if Gemini then fails: the attempt still counts.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        # Released at commit; only this short count-and-insert waits on it.
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"assistant:{workspace_id}"})
+
+    def asked_since(since: datetime, *, by_user: bool) -> int:
+        query = select(func.count()).select_from(AIUsageLog).where(
+            AIUsageLog.workspace_id == workspace_id,
+            AIUsageLog.operation == "EMBED_QUERY",
+            AIUsageLog.created_at > since,
         )
-        .where(
-            AIMessage.workspace_id == workspace_id,
-            AIMessage.role == "USER",
-            AIConversation.created_by == user_id,
-            AIMessage.created_at > _now() - timedelta(minutes=1),
-        )
-    )
-    if recent >= QUESTIONS_PER_MINUTE:
+        if by_user:
+            query = query.where(AIUsageLog.user_id == user_id)
+        return db.scalar(query)
+
+    now = _now()
+    if asked_since(now - timedelta(minutes=1), by_user=True) >= QUESTIONS_PER_MINUTE:
+        db.rollback()
         raise AssistantError("You're asking questions very quickly. Wait a minute and try again.", 429)
+    if asked_since(now - timedelta(days=1), by_user=False) >= daily_limit:
+        db.rollback()
+        raise AssistantError(
+            "This workspace has reached its daily limit for the AI assistant. Try again tomorrow, "
+            "or ask the workspace owner to raise the limit.",
+            429,
+        )
+    db.add(AIUsageLog(
+        id=uuid4(), workspace_id=workspace_id, user_id=user_id, operation="EMBED_QUERY", model=model, item_count=1,
+        created_at=now,
+    ))
+    db.commit()
 
 
 def clean_citations(answer: str, source_count: int) -> tuple[str, set[int]]:
@@ -99,6 +124,52 @@ def clean_citations(answer: str, source_count: int) -> tuple[str, set[int]]:
     return _CITATION.sub(keep, answer).strip(), cited
 
 
+@dataclass(frozen=True)
+class ComposedAnswer:
+    """An answer before it is saved."""
+
+    text: str
+    grounded: bool
+    cited: frozenset[int]
+    sections: list[RetrievedSection]
+    generation: Generation | None
+
+    @property
+    def found(self) -> bool:
+        return self.text != NOT_FOUND_ANSWER
+
+
+def compose_answer(
+    db: Session, gemini: GeminiClient, rag: RagSettings, *, workspace_id: UUID, question: str
+) -> ComposedAnswer:
+    """Search and answer without saving anything. Gemini errors propagate.
+
+    Ends any open transaction first, so none is held while Gemini works.
+    """
+    db.rollback()
+    question_vector = gemini.embed_query(question)
+    sections: list[RetrievedSection] = search_sections(
+        db, workspace_id, question_vector,
+        model=gemini.embedding_model, top_k=rag.top_k, min_similarity=rag.min_similarity,
+    )
+    db.rollback()
+    if not sections:
+        return ComposedAnswer(NOT_FOUND_ANSWER, False, frozenset(), sections, None)
+
+    prompt = build_prompt(
+        question,
+        [PromptSource(s.document_title, describe_location(s.metadata), s.content) for s in sections],
+    )
+    generation = gemini.generate(SYSTEM_PROMPT, prompt)
+    if not generation.text or generation.text.strip().strip(".") == NOT_IN_SOURCES:
+        return ComposedAnswer(NOT_FOUND_ANSWER, False, frozenset(), sections, generation)
+    text, cited = clean_citations(generation.text.replace(NOT_IN_SOURCES, "").strip(), len(sections))
+    if not text:
+        return ComposedAnswer(NOT_FOUND_ANSWER, False, frozenset(), sections, generation)
+    # Grounded only when the answer actually points at the sources it used.
+    return ComposedAnswer(text, bool(cited), frozenset(cited), sections, generation)
+
+
 def answer_question(
     db: Session,
     gemini: GeminiClient,
@@ -110,39 +181,18 @@ def answer_question(
     conversation_id: UUID | None = None,
 ) -> tuple[AIConversation, AIMessage, AIMessage, list[AIMessageSource]]:
     existing = _conversation(db, workspace_id, user_id, conversation_id) if conversation_id else None
-    _check_pace(db, workspace_id, user_id)
-    db.rollback()  # end the read-only transaction before waiting on Gemini
+    _reserve(db, workspace_id, user_id, gemini.embedding_model, rag.daily_limit)
 
     try:
-        question_vector = gemini.embed_query(question)
-        sections: list[RetrievedSection] = search_sections(
-            db, workspace_id, question_vector,
-            model=gemini.embedding_model, top_k=rag.top_k, min_similarity=rag.min_similarity,
-        )
-        db.rollback()
-        generation = None
-        if sections:
-            prompt = build_prompt(
-                question,
-                [PromptSource(s.document_title, describe_location(s.metadata), s.content) for s in sections],
-            )
-            generation = gemini.generate(SYSTEM_PROMPT, prompt)
+        composed = compose_answer(db, gemini, rag, workspace_id=workspace_id, question=question)
     except (AIUnavailable, AIRejected) as error:
         # The reason goes to the server log for whoever runs it; people get a plain message.
         logger.warning("Assistant could not answer: %s", error)
         raise AssistantError("The assistant is unavailable right now. Try again in a moment.", 503) from None
 
-    cited: set[int] = set()
-    if generation is None:
-        text, grounded, model = NOT_FOUND_ANSWER, False, None
-    elif not generation.text or generation.text.strip().strip(".") == NOT_IN_SOURCES:
-        text, grounded, model = NOT_FOUND_ANSWER, False, generation.model
-    else:
-        text, cited = clean_citations(generation.text.replace(NOT_IN_SOURCES, "").strip(), len(sections))
-        # Grounded only when the answer actually points at the sources it used.
-        grounded, model = bool(cited), generation.model
-        if not text:
-            text, grounded = NOT_FOUND_ANSWER, False
+    text, grounded, cited = composed.text, composed.grounded, composed.cited
+    sections, generation = composed.sections, composed.generation
+    model = generation.model if generation else None
 
     conversation = existing
     if conversation is None:
@@ -172,10 +222,8 @@ def answer_question(
         )
         for rank, s in enumerate(sections, start=1)
     ]
-    usage = [AIUsageLog(
-        id=uuid4(), workspace_id=workspace_id, user_id=user_id, operation="EMBED_QUERY",
-        model=gemini.embedding_model, item_count=1,
-    )]
+    # The EMBED_QUERY row was saved by _reserve.
+    usage = []
     if generation is not None:
         usage.append(AIUsageLog(
             id=uuid4(), workspace_id=workspace_id, user_id=user_id, operation="GENERATE_ANSWER",

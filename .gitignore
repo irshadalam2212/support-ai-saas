@@ -37,3 +37,7 @@ Thumbs.db
 *.temp
 SupportAI_Master_Development_Prompt.md
 UI_ENHANCEMENT_PROMPT.txt
+
+# Assistant evaluation questions can quote customer documents; only the example is shared.
+server/eval/*.json
+!server/eval/questions.example.json
