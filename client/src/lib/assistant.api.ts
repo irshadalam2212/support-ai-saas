@@ -17,6 +17,13 @@ export const MAX_SEARCH_SOURCES = 20;
 export const NOT_FOUND_ANSWER =
   "I couldn't find this in the knowledge base. Try rephrasing the question, or add a document that covers it.";
 
+/**
+ * What kind of reply an answer is (server/app/models/ai.py REPLY_OUTCOMES). Null for questions
+ * and for answers saved before the assistant checked its answers.
+ */
+export const REPLY_OUTCOMES = ["ANSWERED", "CLARIFY", "NOT_FOUND", "UNVERIFIED", "TICKET_STATUS", "HANDOVER", "CHAT"] as const;
+export type ReplyOutcome = (typeof REPLY_OUTCOMES)[number];
+
 const timestamp = z.string().datetime({ offset: true });
 
 const sourceSchema = z.object({
@@ -35,6 +42,7 @@ const messageSchema = z.object({
   role: z.enum(["USER", "ASSISTANT"]),
   content: z.string(),
   grounded: z.boolean().nullable(),
+  outcome: z.enum(REPLY_OUTCOMES).nullable().default(null),
   created_at: timestamp,
   sources: z.array(sourceSchema),
 });
@@ -64,6 +72,11 @@ export type ConversationDetail = z.infer<typeof conversationDetailSchema>;
 
 function assistantPath(workspaceId: string) {
   return `/workspaces/${encodeURIComponent(workspaceId)}/assistant`;
+}
+
+/** Whether a reply says nothing was found, including answers saved before outcomes existed. */
+export function isNotFound(message: Pick<AssistantMessage, "outcome" | "content">) {
+  return message.outcome === "NOT_FOUND" || (message.outcome === null && message.content === NOT_FOUND_ANSWER);
 }
 
 export async function askQuestion(

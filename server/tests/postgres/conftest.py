@@ -2,7 +2,7 @@
 
 The database must be disposable and must not contain the application tables.
 Without pgvector (plain local PostgreSQL), the vector migrations are skipped
-(see WITHOUT_PGVECTOR) and vector tests are skipped; a Supabase test project runs everything.
+(see VECTOR_MIGRATIONS) and vector tests are skipped; a Supabase test project runs everything.
 The real migrations are applied, then reverted. On plain PostgreSQL the parts
 that Supabase normally provides (the auth schema and browser roles) are created
 first and removed afterwards; on an empty Supabase test project they already exist.
@@ -26,11 +26,25 @@ from app.db.session import build_sqlalchemy_url
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 BROWSER_ROLES = ("anon", "authenticated", "service_role")
-# Migrations around the two that need pgvector (0008 and 0010). Without pgvector,
-# 0008 is recorded as applied without running it, so 0009 can still be tested.
-BEFORE_VECTORS = "0007_ai_conversations"
-VECTOR_COLUMN = "0008_document_embeddings"
-WITHOUT_PGVECTOR = "0009_ai_history_privacy"
+# The migrations that need pgvector, each with the one before it. Without pgvector they
+# are recorded as applied without running, so every other migration is still tested.
+VECTOR_MIGRATIONS = (
+    ("0007_ai_conversations", "0008_document_embeddings"),
+    ("0009_ai_history_privacy", "0010_section_search_index"),
+)
+
+
+def _upgrade_without_pgvector(test_url: str) -> None:
+    for before, vector_only in VECTOR_MIGRATIONS:
+        _migrate(test_url, command.upgrade, before)
+        _migrate(test_url, command.stamp, vector_only)
+    _migrate(test_url, command.upgrade, "head")
+
+
+def _downgrade_without_pgvector(test_url: str) -> None:
+    for before, vector_only in reversed(VECTOR_MIGRATIONS):
+        _migrate(test_url, command.downgrade, vector_only)
+        _migrate(test_url, command.stamp, before)
 
 
 def _refuse_application_database(test_url: str) -> None:
@@ -164,9 +178,7 @@ def database():
         if db.has_pgvector:
             _migrate(test_url, command.upgrade, "head")
         else:
-            _migrate(test_url, command.upgrade, BEFORE_VECTORS)
-            _migrate(test_url, command.stamp, VECTOR_COLUMN)
-            _migrate(test_url, command.upgrade, WITHOUT_PGVECTOR)
+            _upgrade_without_pgvector(test_url)
         with db.owner.begin() as connection:
             # Lets the test connection switch into the API role.
             connection.execute(text("GRANT supportai_app TO CURRENT_USER"))
@@ -179,8 +191,7 @@ def database():
             for user_id in db.users:
                 connection.execute(text("DELETE FROM auth.users WHERE id = :id"), {"id": user_id})
         if not db.has_pgvector:
-            _migrate(test_url, command.downgrade, VECTOR_COLUMN)
-            _migrate(test_url, command.stamp, BEFORE_VECTORS)
+            _downgrade_without_pgvector(test_url)
         _migrate(test_url, command.downgrade, "base")
         with db.owner.begin() as connection:
             if not had_version_table:

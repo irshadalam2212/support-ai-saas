@@ -4,7 +4,8 @@ Run from the server folder:
 
     python -m app.services.evaluate_rag                                  # list workspaces
     python -m app.services.evaluate_rag --workspace <id>                 # search only
-    python -m app.services.evaluate_rag --workspace <id> --answers       # also write answers
+    python -m app.services.evaluate_rag --workspace <id> --answers       # also answer, through the agent
+    python -m app.services.evaluate_rag --workspace <id> --answers --audience CUSTOMER
 
 Questions come from eval/questions.json (see eval/questions.example.json). Each
 names the document titles that should answer it; an empty list means the
@@ -16,7 +17,11 @@ Searching uses the API's restricted login and Row Level Security, so it sees
 exactly what the assistant sees. Only its Gemini usage is saved, in
 ai_usage_logs with no user (people's questions always have one), so the cost is
 visible and counts towards the workspace's daily limit. Each question costs one
-embedding call, plus one answer call with --answers.
+embedding call; with --answers, also the agent's calls (usually three: understand,
+answer, check; at most five).
+
+--audience CUSTOMER evaluates what customers get: only documents shared with
+customers are searched, and the customer wording is used.
 """
 
 import argparse
@@ -30,8 +35,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
+from app.ai.agent import AgentReply, AgentTools, Call, run_agent
 from app.ai.gemini import AIRejected, AIUnavailable, GeminiClient, gemini_from_settings
-from app.ai.rag_chain import RagSettings, compose_answer
+from app.ai.rag_chain import RagSettings
 from app.ai.retriever import search_sections
 from app.core.config import get_settings
 from app.db.session import build_sqlalchemy_url
@@ -126,12 +132,18 @@ def load_questions(path: Path) -> list[EvalQuestion]:
     return questions
 
 
-def ready_titles(db: Session, workspace_id: UUID) -> list[str]:
-    return list(db.scalars(
-        select(KnowledgeSource.title)
-        .where(KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.status == "READY")
-        .order_by(KnowledgeSource.title)
-    ))
+def _visibility(audience: str) -> str | None:
+    return "CUSTOMERS" if audience == "CUSTOMER" else None
+
+
+def ready_titles(db: Session, workspace_id: UUID, audience: str = "STAFF") -> list[str]:
+    """Titles of the Ready documents this audience's answers can come from."""
+    query = select(KnowledgeSource.title).where(
+        KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.status == "READY"
+    )
+    if audience == "CUSTOMER":
+        query = query.where(KnowledgeSource.visibility == "CUSTOMERS")
+    return list(db.scalars(query.order_by(KnowledgeSource.title)))
 
 
 def unknown_titles(questions: Sequence[EvalQuestion], titles: Sequence[str]) -> set[str]:
@@ -163,14 +175,17 @@ def _log_usage(db: Session, workspace_id: UUID, operation: str, model: str, gene
 
 def score_questions(
     db: Session, gemini: GeminiClient, workspace_id: UUID, questions: Sequence[EvalQuestion], *,
-    top_k: int, sleep: Callable[[float], None] = time.sleep,
+    top_k: int, sleep: Callable[[float], None] = time.sleep, audience: str = "STAFF",
 ) -> list[Scored]:
     results = []
     for item in questions:
         vector = _with_retries(lambda: gemini.embed_query(item.question), sleep)
         _log_usage(db, workspace_id, "EMBED_QUERY", gemini.embedding_model)
         # No threshold here: every score is needed to compare thresholds.
-        sections = search_sections(db, workspace_id, vector, model=gemini.embedding_model, top_k=top_k, min_similarity=-1.0)
+        sections = search_sections(
+            db, workspace_id, vector, model=gemini.embedding_model, top_k=top_k, min_similarity=-1.0,
+            visibility=_visibility(audience),
+        )
         db.rollback()
         results.append(Scored(item, [(s.document_title, s.similarity) for s in sections]))
     return results
@@ -211,9 +226,16 @@ def recommend(results: Sequence[ThresholdResult]) -> float:
 class AnswerCheck:
     item: EvalQuestion
     text: str
-    found: bool
+    outcome: str
     grounded: bool
     cited_titles: frozenset[str]
+    # Whether the agent rewrote the search, and how many model calls it made.
+    rewritten: bool = False
+    model_calls: int = 0
+
+    @property
+    def found(self) -> bool:
+        return self.outcome == "ANSWERED"
 
     @property
     def passed(self) -> bool:
@@ -222,20 +244,46 @@ class AnswerCheck:
         return self.found and self.grounded and bool(self.cited_titles & self.item.expect)
 
 
+def _log_calls(db: Session, workspace_id: UUID, calls: Sequence[Call]) -> None:
+    for call in calls:
+        db.add(AIUsageLog(
+            id=uuid4(), workspace_id=workspace_id, user_id=None, operation=call.operation, model=call.model,
+            item_count=1, input_tokens=call.input_tokens, output_tokens=call.output_tokens,
+        ))
+    db.commit()
+
+
 def check_answers(
     db: Session, gemini: GeminiClient, rag: RagSettings, workspace_id: UUID, questions: Sequence[EvalQuestion], *,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] = time.sleep, audience: str = "STAFF",
 ) -> list[AnswerCheck]:
+    """Each question through the agent, as a new conversation, exactly as people would ask it."""
+
+    def search(vector: list[float]):
+        sections = search_sections(
+            db, workspace_id, vector, model=gemini.embedding_model, top_k=rag.top_k,
+            min_similarity=rag.min_similarity, visibility=_visibility(audience),
+        )
+        db.rollback()
+        return sections
+
     checks = []
     for item in questions:
-        composed = _with_retries(
-            lambda: compose_answer(db, gemini, rag, workspace_id=workspace_id, question=item.question), sleep
-        )
-        _log_usage(db, workspace_id, "EMBED_QUERY", gemini.embedding_model)
-        if composed.generation is not None:
-            _log_usage(db, workspace_id, "GENERATE_ANSWER", composed.generation.model, composed.generation)
-        cited = frozenset(composed.sections[rank - 1].document_title.lower() for rank in composed.cited)
-        checks.append(AnswerCheck(item, composed.text, composed.found, composed.grounded, cited))
+        def attempt() -> AgentReply:
+            calls: list[Call] = [Call("EMBED_QUERY", gemini.embedding_model)]
+            try:
+                db.rollback()
+                return run_agent(gemini, AgentTools(search=search), audience=audience, message=item.question, calls=calls)
+            finally:
+                # Every call is logged, including those of an attempt that failed part way.
+                _log_calls(db, workspace_id, calls)
+
+        reply = _with_retries(attempt, sleep)
+        cited = frozenset(reply.sections[rank - 1].document_title.lower() for rank in reply.cited)
+        checks.append(AnswerCheck(
+            item, reply.text, reply.outcome, reply.grounded, cited,
+            rewritten=reply.steps["rewritten"], model_calls=reply.steps["model_calls"],
+        ))
     return checks
 
 
@@ -276,11 +324,13 @@ def print_report(scored: Sequence[Scored], results: Sequence[ThresholdResult], c
 
 def print_answers(checks: Sequence[AnswerCheck], threshold: float) -> None:
     passed = sum(c.passed for c in checks)
-    print(f"\nAnswers at RAG_MIN_SIMILARITY={threshold}: {passed}/{len(checks)} as expected.")
+    calls = sum(c.model_calls for c in checks)
+    print(f"\nAnswers at RAG_MIN_SIMILARITY={threshold}: {passed}/{len(checks)} as expected ({calls} model calls).")
     for c in checks:
         verdict = "ok  " if c.passed else "MISS"
         kind = "answer" if c.item.answerable else "refuse"
-        print(f"  {verdict} [{kind}] {_short(c.item.question, 60)}")
+        retried = ", rewritten" if c.rewritten else ""
+        print(f"  {verdict} [{kind}] {_short(c.item.question, 52):<52} {c.outcome}{retried}")
         if not c.passed:
             print(f"         got: {_short(c.text, 100)}")
 
@@ -311,6 +361,10 @@ def main() -> None:
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help=f"default {DEFAULT_QUESTIONS}")
     parser.add_argument("--answers", action="store_true", help="also write answers at --threshold and check them")
     parser.add_argument("--threshold", type=float, help="for --answers; default RAG_MIN_SIMILARITY")
+    parser.add_argument(
+        "--audience", choices=("STAFF", "CUSTOMER"), default="STAFF",
+        help="CUSTOMER searches only documents shared with customers; default STAFF",
+    )
     args = parser.parse_args()
 
     if args.workspace is None:
@@ -329,9 +383,10 @@ def main() -> None:
     try:
         with Session(engine) as db:
             use_workspace(db, args.workspace)
-            titles = ready_titles(db, args.workspace)
+            titles = ready_titles(db, args.workspace, args.audience)
             if not titles:
-                raise SystemExit("This workspace has no Ready documents (or the id is wrong).")
+                shared = " shared with customers" if args.audience == "CUSTOMER" else ""
+                raise SystemExit(f"This workspace has no Ready documents{shared} (or the id is wrong).")
             print(f"Searching {len(titles)} Ready document(s): {', '.join(titles)}")
             unknown = unknown_titles(questions, titles)
             if unknown:
@@ -340,12 +395,15 @@ def main() -> None:
             print(f"{len(questions)} question(s): {kinds} answerable, {len(questions) - kinds} off-topic.")
 
             try:
-                scored = score_questions(db, gemini, args.workspace, questions, top_k=settings.rag_top_k)
+                scored = score_questions(
+                    db, gemini, args.workspace, questions, top_k=settings.rag_top_k, audience=args.audience,
+                )
                 print_report(scored, sweep(scored, DEFAULT_THRESHOLDS), settings.rag_min_similarity)
                 if args.answers:
                     threshold = settings.rag_min_similarity if args.threshold is None else args.threshold
                     rag = RagSettings(top_k=settings.rag_top_k, min_similarity=threshold)
-                    print_answers(check_answers(db, gemini, rag, args.workspace, questions), threshold)
+                    checks = check_answers(db, gemini, rag, args.workspace, questions, audience=args.audience)
+                    print_answers(checks, threshold)
             except (AIUnavailable, AIRejected) as error:
                 raise SystemExit(f"Gemini refused or failed: {error}") from None
     finally:

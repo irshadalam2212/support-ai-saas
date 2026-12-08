@@ -24,7 +24,7 @@ def _insert(connection, table: str, **values) -> None:
 
 def _tenant(database, connection, label: str) -> dict:
     """A workspace with one document section, and one question answered from it."""
-    ids = {name: uuid4() for name in ("workspace", "source", "chunk", "conversation", "question", "answer")}
+    ids = {name: uuid4() for name in ("workspace", "source", "chunk", "conversation", "question", "answer", "customer", "ticket")}
     ids["owner"] = database.new_user()
     _insert(connection, "profiles", id=ids["owner"])
     _insert(connection, "workspaces", id=ids["workspace"], name=label, slug=f"ai-{ids['workspace'].hex}", created_by=ids["owner"])
@@ -39,6 +39,8 @@ def _tenant(database, connection, label: str) -> dict:
         id=ids["chunk"], workspace_id=ids["workspace"], source_id=ids["source"], chunk_index=0,
         content="Refunds take five days.", char_count=23,
     )
+    _insert(connection, "customers", id=ids["customer"], workspace_id=ids["workspace"], name="Customer", email="c@ai.test")
+    _insert(connection, "tickets", id=ids["ticket"], workspace_id=ids["workspace"], number=1, customer_id=ids["customer"], subject="Help")
     _insert(connection, "ai_conversations", id=ids["conversation"], workspace_id=ids["workspace"], created_by=ids["owner"], title="Refunds?")
     _insert(connection, "ai_messages", id=ids["question"], workspace_id=ids["workspace"], conversation_id=ids["conversation"], role="USER", content="How long?")
     _insert(
@@ -348,3 +350,118 @@ def test_indexed_search_returns_the_same_sections_as_an_exact_search(pgvector, t
 
 def database_owner(database):
     return database.owner.begin()
+
+
+# The agent (migration 0011)
+
+
+def test_agent_replies_keep_their_outcome_and_steps(database, tenants):
+    a, _ = tenants
+    message_id = uuid4()
+    with database.owner.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO public.ai_messages (id, workspace_id, conversation_id, role, content, grounded, outcome, steps) "
+                "VALUES (:id, :w, :c, 'ASSISTANT', 'Hello!', false, 'CHAT', CAST(:steps AS jsonb))"
+            ),
+            {"id": message_id, "w": a["workspace"], "c": a["conversation"], "steps": '{"intent": "CHAT"}'},
+        )
+        row = connection.execute(text("SELECT outcome, steps FROM public.ai_messages WHERE id = :id"), {"id": message_id}).one()
+    assert row.outcome == "CHAT" and row.steps == {"intent": "CHAT"}
+
+
+@pytest.mark.parametrize(
+    ("role", "outcome", "steps", "constraint"),
+    [
+        ("USER", "ANSWERED", None, "ck_ai_messages_outcome"),
+        ("ASSISTANT", "MAYBE", None, "ck_ai_messages_outcome"),
+        ("USER", None, '{"intent": "QUESTION"}', "ck_ai_messages_steps_on_answers"),
+    ],
+)
+def test_only_answers_have_an_outcome_and_steps(database, tenants, role, outcome, steps, constraint):
+    a, _ = tenants
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match=constraint):
+            connection.execute(
+                text(
+                    "INSERT INTO public.ai_messages (id, workspace_id, conversation_id, role, content, grounded, outcome, steps) "
+                    "VALUES (:id, :w, :c, :role, 'x', :grounded, :outcome, CAST(:steps AS jsonb))"
+                ),
+                {
+                    "id": uuid4(), "w": a["workspace"], "c": a["conversation"], "role": role,
+                    "grounded": False if role == "ASSISTANT" else None, "outcome": outcome, "steps": steps,
+                },
+            )
+
+
+def test_documents_start_staff_only_and_take_only_known_visibilities(database, tenants):
+    a, _ = tenants
+    with database.owner.connect() as connection:
+        visibility = connection.execute(text("SELECT visibility FROM public.knowledge_sources WHERE id = :id"), {"id": a["source"]}).scalar_one()
+        assert visibility == "INTERNAL"
+        with pytest.raises(IntegrityError, match="ck_knowledge_sources_visibility"):
+            connection.execute(text("UPDATE public.knowledge_sources SET visibility = 'PUBLIC' WHERE id = :id"), {"id": a["source"]})
+
+
+def test_the_agents_usage_operations_are_accepted_and_others_refused(database, tenants):
+    a, _ = tenants
+    with database.owner.begin() as connection:
+        for operation in ("UNDERSTAND", "REWRITE", "EMBED_REWRITE", "VERIFY"):
+            _insert(connection, "ai_usage_logs", id=uuid4(), workspace_id=a["workspace"], operation=operation, model="m")
+    _refused(database, "ai_usage_logs", "ck_ai_usage_logs_operation", id=uuid4(), workspace_id=a["workspace"], operation="GUESS", model="m")
+
+
+def test_a_conversation_links_only_a_ticket_in_its_workspace_and_outlives_it(database, tenants):
+    a, b = tenants
+    link = text("UPDATE public.ai_conversations SET ticket_id = :t WHERE id = :c")
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="fk_ai_conversations_ticket"):
+            connection.execute(link, {"t": b["ticket"], "c": a["conversation"]})
+    with database.owner.begin() as connection:
+        connection.execute(link, {"t": a["ticket"], "c": a["conversation"]})
+        connection.execute(text("DELETE FROM public.tickets WHERE id = :id"), {"id": a["ticket"]})
+        row = connection.execute(text("SELECT workspace_id, ticket_id FROM public.ai_conversations WHERE id = :c"), {"c": a["conversation"]}).one()
+    assert row.workspace_id == a["workspace"] and row.ticket_id is None
+
+
+def test_conversations_and_usage_record_who_they_were_for(database, tenants):
+    a, _ = tenants
+    with database.owner.connect() as connection:
+        audience = connection.execute(
+            text("SELECT audience FROM public.ai_conversations WHERE id = :id"), {"id": a["conversation"]}
+        ).scalar_one()
+        assert audience == "STAFF"
+        usage = connection.execute(
+            text("SELECT audience FROM public.ai_usage_logs WHERE workspace_id = :w"), {"w": a["workspace"]}
+        ).scalar_one()
+        assert usage is None
+    _refused(
+        database, "ai_conversations", "ck_ai_conversations_audience",
+        id=uuid4(), workspace_id=a["workspace"], title="x", audience="PUBLIC",
+    )
+    _refused(
+        database, "ai_usage_logs", "ck_ai_usage_logs_audience",
+        id=uuid4(), workspace_id=a["workspace"], operation="EMBED_QUERY", model="m", audience="PUBLIC",
+    )
+
+
+def test_customer_and_team_questions_are_counted_apart(tenants, api_engine):
+    from app.ai.rag_chain import AssistantError, _reserve
+
+    tenant = tenants[0]
+
+    def reserve(audience, limit):
+        with Session(api_engine, autoflush=False) as db:
+            use_workspace(db, tenant["workspace"])
+            try:
+                _reserve(db, tenant["workspace"], tenant["owner"], "gemini-embedding-001", daily_limit=limit, audience=audience)
+                return 200
+            except AssistantError as error:
+                return error.status
+
+    # The fixture's older row has no audience and is not a question; one team question fills a limit of 1.
+    assert reserve("STAFF", 1) == 200
+    assert reserve("STAFF", 1) == 429
+    assert reserve("CUSTOMER", 1) == 200
+    assert reserve("CUSTOMER", 1) == 429
+    assert reserve("STAFF", 2) == 200

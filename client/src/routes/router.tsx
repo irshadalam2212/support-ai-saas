@@ -18,6 +18,7 @@ import AIAssistantPage from "@/pages/dashboard/AIAssistantPage";
 import AnalyticsPage from "@/pages/dashboard/AnalyticsPage";
 import Billing from "@/pages/dashboard/Billing";
 import CustomersPage from "@/pages/dashboard/CustomersPage";
+import HelpPage from "@/pages/dashboard/HelpPage";
 import KnowledgeBasePage from "@/pages/dashboard/KnowledgeBasePage";
 import OverviewPage from "@/pages/dashboard/OrganizationDashboardPage";
 import SettingsPage from "@/pages/dashboard/SettingsPage";
@@ -63,6 +64,7 @@ export const router = createBrowserRouter([
                             { path: "/conversations/*", element: <Navigate to="/tickets" replace /> },
                             { path: "/knowledge-base", element: <KnowledgeBasePage />, handle: titled("Knowledge base") },
                             { path: "/assistant", element: <AIAssistantPage />, handle: titled("AI assistant") },
+                            { path: "/help", element: <HelpPage />, handle: titled("Get help") },
                             { path: "/analytics", element: <AnalyticsPage />, handle: titled("Analytics") },
                             { path: "/customers", element: <CustomersPage />, handle: titled("Customers") },
                             { path: "/billing", element: <Billing />, handle: titled("Billing") },

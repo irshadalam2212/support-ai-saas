@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import { Download, LoaderCircle, RotateCw, Trash2 } from "lucide-react";
 
 import SourceStatusBadge from "@/components/knowledge/SourceStatusBadge";
+import { SourceVisibilityBadge, VisibilitySwitch } from "@/components/knowledge/SourceVisibility";
 import Notice from "@/components/shared/Notice";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { formatDateTime, getMemberName } from "@/lib/format";
-import { formatBytes, isStuck, type KnowledgeSource } from "@/lib/knowledge.api";
+import { formatBytes, isStuck, type KnowledgeSource, type SourceVisibility } from "@/lib/knowledge.api";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -28,6 +29,9 @@ type SourceDetailsSheetProps = {
   /** Every staff member may download the original file. */
   onDownload?: (source: KnowledgeSource) => void;
   downloading?: boolean;
+  /** Omitted when the signed-in user may not change who can get answers from documents. */
+  onVisibilityChange?: (source: KnowledgeSource, visibility: SourceVisibility) => void;
+  changingVisibility?: boolean;
   /** Why the last action failed, shown above the buttons. */
   actionError?: string;
   /** Why the actions cannot be used right now, such as sample documents being shown. */
@@ -35,8 +39,8 @@ type SourceDetailsSheetProps = {
 };
 
 export default function SourceDetailsSheet({
-  source, open, onOpenChange, onRetry, onDelete, retrying = false, onDownload, downloading = false, actionError,
-  actionsUnavailable,
+  source, open, onOpenChange, onRetry, onDelete, retrying = false, onDownload, downloading = false, onVisibilityChange,
+  changingVisibility = false, actionError, actionsUnavailable,
 }: SourceDetailsSheetProps) {
   const stuck = source ? isStuck(source) : false;
   const canRetry = Boolean(onRetry && source && (source.status === "FAILED" || stuck));
@@ -50,7 +54,18 @@ export default function SourceDetailsSheet({
               <SheetDescription className="break-all">{source.file_name}</SheetDescription>
             </SheetHeader>
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-4">
-              <SourceStatusBadge status={source.status} />
+              <div className="flex flex-wrap gap-2">
+                <SourceStatusBadge status={source.status} />
+                <SourceVisibilityBadge visibility={source.visibility} />
+              </div>
+              {onVisibilityChange && (
+                <VisibilitySwitch
+                  id="source-details-visibility"
+                  visibility={source.visibility}
+                  disabled={Boolean(actionsUnavailable) || changingVisibility}
+                  onChange={(visibility) => onVisibilityChange(source, visibility)}
+                />
+              )}
               {source.status === "FAILED" && (
                 <Notice tone="error">{source.error_message ?? "Processing failed for an unknown reason."}</Notice>
               )}

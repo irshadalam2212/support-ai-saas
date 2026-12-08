@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     rag_top_k: int = 6
     rag_min_similarity: float = 0.5
     ai_daily_question_limit: int = 500
+    # Questions one customer can ask in any 24 hours (on top of the workspace limit).
+    ai_customer_daily_limit: int = 50
+    # Questions all customers of a workspace can ask together in any 24 hours. Kept
+    # apart from ai_daily_question_limit, so customers cannot use up the team's questions.
+    ai_customer_workspace_daily_limit: int = 500
+    # Optional cheaper model for the agent's short steps (understanding, checking).
+    gemini_fast_model: str | None = None
     frontend_base_url: str = "http://localhost:5173"
     smtp_host: str | None = None
     smtp_port: int = 587

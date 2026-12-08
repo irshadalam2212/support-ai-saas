@@ -207,6 +207,18 @@ def create_ticket(
 
     viewer = get_viewer(db, access, create_customer=True)
     customer_id = payload.customer_id if is_staff else viewer.customer_id
+    ticket = open_ticket(db, viewer, customer_id, payload.subject, payload.priority, payload.message)
+    db.commit()
+    return ticket_detail(db, viewer, ticket.number)
+
+
+def open_ticket(
+    db: Session, viewer: Viewer, customer_id: UUID | None, subject: str, priority: str, message: str | None,
+) -> Ticket:
+    """A new OPEN ticket for a customer in the viewer's workspace, with its first message if given.
+
+    Customers' messages are PUBLIC and sent as themselves. Nothing is committed.
+    """
     customer = db.scalar(
         select(Customer).where(Customer.workspace_id == viewer.workspace_id, Customer.id == customer_id)
     )
@@ -226,15 +238,15 @@ def create_ticket(
         workspace_id=viewer.workspace_id,
         number=number,
         customer_id=customer.id,
-        subject=payload.subject,
+        subject=subject,
         status="OPEN",
-        priority=payload.priority,
+        priority=priority,
         created_by=viewer.user_id,
     )
     db.add(ticket)
     db.flush()
     _record(db, viewer, ticket, "CREATED", None, "OPEN")
-    if payload.message is not None:
+    if message is not None:
         db.add(TicketMessage(
             id=uuid4(),
             workspace_id=viewer.workspace_id,
@@ -242,12 +254,11 @@ def create_ticket(
             sender_type="CUSTOMER",
             sender_user_id=viewer.user_id,
             visibility="PUBLIC",
-            body=payload.message,
+            body=message,
             created_at=datetime.now(UTC),
         ))
         ticket.last_message_at = datetime.now(UTC)
-    db.commit()
-    return ticket_detail(db, viewer, number)
+    return ticket
 
 
 @router.get("/{ticket_number}", response_model=TicketDetailResponse, summary="Get a ticket by its number")

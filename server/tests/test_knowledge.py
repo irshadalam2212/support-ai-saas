@@ -396,3 +396,55 @@ def test_agents_cannot_delete_and_nobody_can_delete_across_workspaces(api):
     assert api.call("DELETE", f"/{source['id']}", role="AGENT").status_code == 403
     assert api.call("DELETE", f"/{source['id']}", of="b", workspace=api.other).status_code == 404
     assert api.count(KnowledgeSource) == 1
+
+
+# Who the assistant may use a document for
+
+
+def test_documents_are_for_the_support_team_unless_chosen_otherwise(api):
+    assert api.add()["visibility"] == "INTERNAL"
+
+
+def test_a_document_can_be_shared_with_customers_when_uploaded(api):
+    response = api.call(
+        "POST", files={"file": ("faq.md", f"# FAQ {uuid4()}".encode(), "text/markdown")}, data={"visibility": "CUSTOMERS"}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["visibility"] == "CUSTOMERS"
+
+
+def test_an_unknown_visibility_is_refused(api):
+    response = api.call(
+        "POST", files={"file": ("faq.md", f"# FAQ {uuid4()}".encode(), "text/markdown")}, data={"visibility": "PUBLIC"}
+    )
+    assert response.status_code == 422
+    assert api.count(KnowledgeSource) == 0 and api.fake.objects == {}
+
+
+@pytest.mark.parametrize("role", ["OWNER", "ADMIN"])
+def test_owners_and_admins_change_who_a_document_is_used_for(api, role):
+    source = api.add()
+    shared = api.call("PATCH", f"/{source['id']}", role=role, json={"visibility": "CUSTOMERS"})
+    assert shared.status_code == 200, shared.text
+    assert shared.json()["visibility"] == "CUSTOMERS"
+    back = api.call("PATCH", f"/{source['id']}", role=role, json={"visibility": "INTERNAL"})
+    assert back.json()["visibility"] == "INTERNAL"
+
+
+@pytest.mark.parametrize("role", ["AGENT", "CUSTOMER"])
+def test_others_cannot_change_who_a_document_is_used_for(api, role):
+    source = api.add()
+    assert api.call("PATCH", f"/{source['id']}", role=role, json={"visibility": "CUSTOMERS"}).status_code == 403
+    with Session(api.engine) as db:
+        assert db.get(KnowledgeSource, UUID(source["id"])).visibility == "INTERNAL"
+
+
+@pytest.mark.parametrize("body", [{"visibility": "PUBLIC"}, {}, {"visibility": "CUSTOMERS", "title": "x"}])
+def test_bad_visibility_changes_are_refused(api, body):
+    source = api.add()
+    assert api.call("PATCH", f"/{source['id']}", json=body).status_code == 422
+
+
+def test_another_workspaces_document_cannot_be_changed(api):
+    theirs = api.add(of="b")
+    assert api.call("PATCH", f"/{theirs['id']}", json={"visibility": "CUSTOMERS"}).status_code == 404

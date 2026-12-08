@@ -22,6 +22,7 @@ from app.schemas.knowledge import (
     DownloadLinkResponse,
     KnowledgeSourceListResponse,
     KnowledgeSourceResponse,
+    KnowledgeSourceUpdate,
     SourceStatus,
 )
 from app.schemas.ticket import TicketPerson
@@ -57,6 +58,12 @@ UPLOAD_BODY = {
                     "properties": {
                         "file": {"type": "string", "format": "binary", "description": "PDF, TXT, or Markdown, up to 5 MB"},
                         "title": {"type": "string", "maxLength": 200},
+                        "visibility": {
+                            "type": "string",
+                            "enum": ["INTERNAL", "CUSTOMERS"],
+                            "default": "INTERNAL",
+                            "description": "CUSTOMERS lets the assistant use it to answer customers",
+                        },
                     },
                 }
             }
@@ -73,6 +80,7 @@ def _response(source: KnowledgeSource, uploader: Profile | None) -> KnowledgeSou
         mime_type=source.mime_type,
         size_bytes=source.size_bytes,
         status=source.status,
+        visibility=source.visibility,
         error_message=source.error_message,
         chunk_count=source.chunk_count,
         uploaded_by=TicketPerson(id=uploader.id, name=uploader.full_name, email=uploader.email) if uploader else None,
@@ -164,6 +172,23 @@ def list_sources(
     )
 
 
+@router.patch(
+    "/{source_id}",
+    response_model=KnowledgeSourceResponse,
+    summary="Choose whether customers' answers can use a document (owner or admin)",
+)
+def update_source(
+    source_id: UUID,
+    payload: KnowledgeSourceUpdate,
+    access: WorkspaceAccess = Depends(manager_access),
+    db: Session = Depends(get_db),
+) -> KnowledgeSourceResponse:
+    source = _get_source(db, access.workspace.id, source_id)
+    source.visibility = payload.visibility
+    db.commit()
+    return _with_uploader(db, source)
+
+
 @router.post(
     "",
     response_model=KnowledgeSourceResponse,
@@ -206,6 +231,7 @@ def upload_source(
         size_bytes=len(upload.data),
         content_sha256=upload.sha256,
         status="PENDING",
+        visibility=upload.visibility,
         uploaded_by=access.membership.user_id,
     )
     db.add(source)

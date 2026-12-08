@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 from fastapi import HTTPException, Request, status
 from starlette.datastructures import UploadFile
 
-from app.models.knowledge import MAX_SOURCE_BYTES
+from app.models.knowledge import MAX_SOURCE_BYTES, SOURCE_VISIBILITIES
 
 MIME_BY_EXTENSION = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown"}
 ACCEPTED_LABEL = "PDF, TXT, or Markdown"
@@ -24,6 +24,7 @@ class CheckedUpload:
     mime_type: str
     data: bytes
     sha256: str
+    visibility: str = "INTERNAL"
 
 
 def _refuse(code: int, detail: str) -> HTTPException:
@@ -73,9 +74,12 @@ async def read_upload(request: Request) -> CheckedUpload:
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         raise _refuse(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Send the file as multipart/form-data.")
 
-    async with request.form(max_files=1, max_fields=2) as form:
+    async with request.form(max_files=1, max_fields=3) as form:
         upload = form.get("file")
         title = form.get("title")
+        visibility = form.get("visibility") or "INTERNAL"
+        if visibility not in SOURCE_VISIBILITIES:
+            raise _refuse(status.HTTP_422_UNPROCESSABLE_CONTENT, "Visibility must be INTERNAL or CUSTOMERS.")
         if not isinstance(upload, UploadFile) or not upload.filename:
             raise _refuse(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a file to upload.")
         if title is not None and not isinstance(title, str):
@@ -104,4 +108,5 @@ async def read_upload(request: Request) -> CheckedUpload:
         mime_type=mime_type,
         data=data,
         sha256=hashlib.sha256(data).hexdigest(),
+        visibility=visibility,
     )

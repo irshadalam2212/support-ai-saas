@@ -154,13 +154,15 @@ def test_the_model_is_told_the_rules_and_given_only_the_retrieved_sections(api):
     assert api.gemini.query_calls == ["How long do refunds take?"]
 
 
-def test_nothing_relevant_means_a_plain_not_found_answer_without_calling_the_model(api):
+def test_nothing_relevant_means_a_plain_not_found_answer_without_calling_the_answer_model(api):
     api.document(OFFICE)
     answer = api.asked()["answer"]
     assert answer["content"] == NOT_FOUND_ANSWER
-    assert answer["grounded"] is False and answer["sources"] == []
+    assert answer["grounded"] is False and answer["sources"] == [] and answer["outcome"] == "NOT_FOUND"
     assert api.gemini.generate_calls == []
-    assert [u.operation for u in api.rows(AIUsageLog)] == ["EMBED_QUERY"]
+    # Understood, searched, asked for a better search (none came), and gave up.
+    assert api.gemini.step_names() == ["understand", "rewrite"]
+    assert sorted(u.operation for u in api.rows(AIUsageLog)) == ["EMBED_QUERY", "REWRITE", "UNDERSTAND"]
 
 
 def test_an_empty_knowledge_base_gives_the_not_found_answer(api):
@@ -406,6 +408,118 @@ def test_a_failure_while_writing_the_answer_saves_nothing(api):
     assert api.rows(AIMessage) == []
 
 
+def test_a_failure_after_some_calls_still_logs_those_calls(api):
+    api.document(REFUNDS)
+    api.gemini.error = AIUnavailable("busy")
+    api.gemini.fail_step = "verify"
+    assert api.ask().status_code == 503
+    assert api.rows(AIConversation) == [] and api.rows(AIMessage) == []
+    assert sorted(u.operation for u in api.rows(AIUsageLog)) == ["EMBED_QUERY", "GENERATE_ANSWER", "UNDERSTAND"]
+
+
+# The agent
+
+
+def test_answers_say_what_kind_of_reply_they_are_and_how_they_were_reached(api):
+    api.document(REFUNDS)
+    body = api.asked()
+    assert body["answer"]["outcome"] == "ANSWERED" and body["question"]["outcome"] is None
+    [answer] = [m for m in api.rows(AIMessage) if m.role == "ASSISTANT"]
+    assert answer.outcome == "ANSWERED"
+    assert answer.steps["audience"] == "STAFF" and answer.steps["intent"] == "QUESTION"
+    assert answer.steps["verified"] is True and answer.steps["model_calls"] == 3
+    [question] = [m for m in api.rows(AIMessage) if m.role == "USER"]
+    assert question.outcome is None and question.steps is None
+    detail = api.call("GET", f"/conversations/{body['conversation_id']}").json()
+    assert [m["outcome"] for m in detail["messages"]] == [None, "ANSWERED"]
+
+
+def test_a_follow_up_gives_the_agent_the_earlier_messages(api):
+    api.document(REFUNDS, SHIPPING)
+    first = api.asked()
+    api.gemini.steps.clear()
+    api.asked("And shipping?", conversation_id=first["conversation_id"])
+    understand_prompt = api.gemini.steps[0][2]
+    assert understand_prompt.startswith('<history>\n<turn role="asker">\nHow long do refunds take?\n</turn>')
+    assert "Refunds take five working days [1]." in understand_prompt
+    assert "<history>" in api.gemini.generate_calls[-1][1]
+
+
+def test_only_the_last_six_messages_are_given_as_history(api):
+    api.document(REFUNDS)
+    conversation = api.asked()["conversation_id"]
+    for number in range(3):
+        api.asked(f"Question {number}?", conversation_id=conversation)
+    api.gemini.steps.clear()
+    api.asked("Last one?", conversation_id=conversation)
+    prompt = api.gemini.steps[0][2]
+    assert prompt.count("<turn ") == 6 and "How long do refunds take?" not in prompt
+
+
+def test_a_new_conversation_has_no_history(api):
+    api.document(REFUNDS)
+    api.asked()
+    api.gemini.steps.clear()
+    api.asked("Another question?")
+    assert "<history>" not in api.gemini.steps[0][2]
+
+
+def test_an_answer_that_fails_the_check_is_replaced_but_its_sections_are_kept(api):
+    api.document(REFUNDS)
+    api.gemini.verdicts = [{"supported": False, "unsupported_count": 1}]
+    answer = api.asked()["answer"]
+    assert answer["outcome"] == "UNVERIFIED" and answer["grounded"] is False
+    assert answer["content"].startswith("I found related sections but couldn't confirm an answer")
+    assert [s["excerpt"] for s in answer["sources"]] == [REFUNDS]
+    assert not any(s["cited"] for s in answer["sources"])
+
+
+def test_a_greeting_is_answered_without_searching(api):
+    api.document(REFUNDS)
+    api.gemini.understand = [{"intent": "CHAT", "chat_kind": "GREETING"}]
+    answer = api.asked("hello")["answer"]
+    assert answer["outcome"] == "CHAT" and answer["sources"] == [] and answer["grounded"] is False
+    assert api.gemini.query_calls == []
+    # Still counted as a question.
+    assert sorted(u.operation for u in api.rows(AIUsageLog)) == ["EMBED_QUERY", "UNDERSTAND"]
+
+
+def test_staff_never_get_a_handover(api):
+    api.document(REFUNDS)
+    api.gemini.understand = [{"intent": "WANTS_HUMAN"}]
+    # Searched as a question instead.
+    assert api.asked("Can I talk to a person?")["answer"]["outcome"] == "NOT_FOUND"
+    assert api.gemini.query_calls[0] == "Can I talk to a person?"
+
+
+def test_staff_search_internal_and_customer_documents(api):
+    api.document(REFUNDS)
+    with Session(api.engine) as db:
+        for source in db.scalars(select(KnowledgeSource)).all():
+            source.visibility = "CUSTOMERS"
+        db.commit()
+    api.document(SHIPPING)
+    answer = api.asked("How long do refunds take and shipping to Europe?")["answer"]
+    assert {s["excerpt"] for s in answer["sources"]} == {REFUNDS, SHIPPING}
+
+
+def test_the_search_can_be_limited_to_documents_shared_with_customers(api):
+    from app.ai.retriever import search_sections
+
+    shared, _chunks = api.document(REFUNDS, title="Shared")
+    api.document("Refunds take five working days, says the internal note.", title="Internal")
+    with Session(api.engine) as db:
+        db.get(KnowledgeSource, shared).visibility = "CUSTOMERS"
+        db.commit()
+        vector = word_vector("How long do refunds take?")
+        everything = search_sections(db, api.workspace, vector, model="gemini-embedding-001", top_k=6, min_similarity=0.1)
+        customers = search_sections(
+            db, api.workspace, vector, model="gemini-embedding-001", top_k=6, min_similarity=0.1, visibility="CUSTOMERS",
+        )
+    assert {s.document_title for s in everything} == {"Shared", "Internal"}
+    assert [s.document_title for s in customers] == ["Shared"]
+
+
 def test_without_gemini_configured_the_assistant_says_so(api, monkeypatch):
     from app.ai import gemini as gemini_module
 
@@ -426,8 +540,11 @@ def test_usage_is_recorded_for_each_call(api):
     assert [(u.operation, u.model, u.item_count) for u in usage] == [
         ("EMBED_QUERY", "gemini-embedding-001", 1),
         ("GENERATE_ANSWER", "fake-flash", 1),
+        ("UNDERSTAND", "fake-flash", 1),
+        ("VERIFY", "fake-flash", 1),
     ]
     assert usage[1].input_tokens == 250 and usage[1].output_tokens == 12
+    assert usage[2].input_tokens == 100 and usage[3].output_tokens == 10
     assert {u.user_id for u in usage} == {api.users["a", "ADMIN"]}
     assert {u.workspace_id for u in usage} == {api.workspace}
     [answer] = [m for m in api.rows(AIMessage) if m.role == "ASSISTANT"]

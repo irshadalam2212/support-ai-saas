@@ -32,6 +32,8 @@ from app.db.base import Base
 EMBEDDING_DIMENSIONS = 768  # fixed by migration 0008; changing it needs a new migration
 SOURCE_STATUSES = ("PENDING", "PROCESSING", "READY", "FAILED")
 SOURCE_MIME_TYPES = ("application/pdf", "text/plain", "text/markdown")
+# INTERNAL: used only for the support team. CUSTOMERS: also used to answer customers.
+SOURCE_VISIBILITIES = ("INTERNAL", "CUSTOMERS")
 MAX_SOURCE_BYTES = 5 * 1024 * 1024
 
 
@@ -53,6 +55,7 @@ class KnowledgeSource(Base):
         CheckConstraint("length(content_sha256) = 64", name="ck_knowledge_sources_sha256"),
         CheckConstraint("chunk_count IS NULL OR chunk_count >= 0", name="ck_knowledge_sources_chunk_count"),
         CheckConstraint("attempts >= 0", name="ck_knowledge_sources_attempts"),
+        CheckConstraint(_one_of("visibility", SOURCE_VISIBILITIES), name="ck_knowledge_sources_visibility"),
         UniqueConstraint("workspace_id", "id", name="uq_knowledge_sources_workspace_id"),
         # The same file cannot be uploaded twice to one workspace.
         UniqueConstraint("workspace_id", "content_sha256", name="uq_knowledge_sources_workspace_sha256"),
@@ -73,6 +76,7 @@ class KnowledgeSource(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="PENDING")
+    visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="INTERNAL")
     error_message: Mapped[str | None] = mapped_column(String(500))
     chunk_count: Mapped[int | None] = mapped_column(Integer)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")

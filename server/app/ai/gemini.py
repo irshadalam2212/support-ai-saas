@@ -73,10 +73,13 @@ class GeminiClient:
         dimensions: int,
         chat_model: str | None,
         client: genai.Client | None = None,
+        fast_model: str | None = None,
     ):
         self.embedding_model = embedding_model
         self.dimensions = dimensions
         self.chat_model = chat_model
+        # For the agent's short steps (understanding and checking); the answer model when not set.
+        self.fast_model = fast_model or chat_model
         self._client = client or genai.Client(
             api_key=api_key,
             # Retries are ours: the worker waits between tries, and questions fail fast.
@@ -117,15 +120,23 @@ class GeminiClient:
     def embed_query(self, text: str) -> list[float]:
         return self._embed([text], "RETRIEVAL_QUERY")[0]
 
-    def generate(self, system: str, prompt: str, *, max_output_tokens: int = 1024) -> Generation:
-        if not self.chat_model:
+    def generate(
+        self, system: str, prompt: str, *, max_output_tokens: int = 1024, model: str | None = None,
+        json_output: bool = False,
+    ) -> Generation:
+        """One reply. `model` defaults to the answer model; `json_output` asks for a JSON object."""
+        model = model or self.chat_model
+        if not model:
             raise AIRejected("No answer model is configured. Set GEMINI_CHAT_MODEL in server/.env.")
         try:
             response = self._client.models.generate_content(
-                model=self.chat_model,
+                model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    system_instruction=system, temperature=0.2, max_output_tokens=max_output_tokens
+                    system_instruction=system,
+                    temperature=0.0 if json_output else 0.2,
+                    max_output_tokens=max_output_tokens,
+                    response_mime_type="application/json" if json_output else None,
                 ),
             )
         except Exception as error:
@@ -134,7 +145,7 @@ class GeminiClient:
         candidate = (response.candidates or [None])[0]
         return Generation(
             text=(response.text or "").strip(),
-            model=self.chat_model,
+            model=model,
             input_tokens=usage.prompt_token_count if usage else None,
             output_tokens=usage.candidates_token_count if usage else None,
             finish_reason=str(candidate.finish_reason.name) if candidate and candidate.finish_reason else None,
@@ -142,8 +153,10 @@ class GeminiClient:
 
 
 @lru_cache
-def _client(api_key: str, embedding_model: str, dimensions: int, chat_model: str | None) -> GeminiClient:
-    return GeminiClient(api_key, embedding_model, dimensions, chat_model)
+def _client(
+    api_key: str, embedding_model: str, dimensions: int, chat_model: str | None, fast_model: str | None,
+) -> GeminiClient:
+    return GeminiClient(api_key, embedding_model, dimensions, chat_model, fast_model=fast_model)
 
 
 def gemini_from_settings() -> GeminiClient | None:
@@ -155,6 +168,7 @@ def gemini_from_settings() -> GeminiClient | None:
         settings.gemini_embedding_model,
         settings.embedding_dimensions,
         settings.gemini_chat_model,
+        settings.gemini_fast_model,
     )
 
 

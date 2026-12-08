@@ -5,11 +5,12 @@ import { LoaderCircle, Upload } from "lucide-react";
 import { useAuth } from "@/components/auth/AuthContext";
 import TextField from "@/components/auth/TextField";
 import FileDropZone from "@/components/knowledge/FileDropZone";
+import { VisibilitySwitch } from "@/components/knowledge/SourceVisibility";
 import Notice from "@/components/shared/Notice";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { isNotConnected, uploadSource, type KnowledgeSource } from "@/lib/knowledge.api";
+import { isNotConnected, uploadSource, type KnowledgeSource, type SourceVisibility } from "@/lib/knowledge.api";
 
 type UploadFormProps = {
   workspaceId: string;
@@ -24,6 +25,7 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
+  const [visibility, setVisibility] = useState<SourceVisibility>("INTERNAL");
   const [progress, setProgress] = useState(0);
   const cancel = useRef<AbortController | null>(null);
 
@@ -31,7 +33,7 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
     mutationFn: () => {
       cancel.current = new AbortController();
       setProgress(0);
-      return uploadSource(session!.access_token, workspaceId, file!, title, setProgress, cancel.current.signal);
+      return uploadSource(session!.access_token, workspaceId, file!, title, visibility, setProgress, cancel.current.signal);
     },
     onSuccess: async (source) => {
       onUploaded(source);
@@ -78,6 +80,12 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
           value={title}
           disabled={uploadMutation.isPending}
           onChange={(event) => setTitle(event.target.value)}
+        />
+        <VisibilitySwitch
+          id="source-visibility"
+          visibility={visibility}
+          onChange={setVisibility}
+          disabled={uploadMutation.isPending}
         />
 
         {uploadMutation.isPending && (

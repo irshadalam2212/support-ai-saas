@@ -29,7 +29,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 MESSAGE_ROLES = ("USER", "ASSISTANT")
-USAGE_OPERATIONS = ("EMBED_DOCUMENT", "EMBED_QUERY", "GENERATE_ANSWER")
+# Who a conversation or AI call was for: the support team, or a customer on Get help.
+AUDIENCES = ("STAFF", "CUSTOMER")
+# EMBED_QUERY is one per question (the limits count it); EMBED_REWRITE is the extra
+# search after the agent rewrites a question.
+USAGE_OPERATIONS = (
+    "EMBED_DOCUMENT", "EMBED_QUERY", "GENERATE_ANSWER", "UNDERSTAND", "REWRITE", "EMBED_REWRITE", "VERIFY",
+)
+# What kind of reply an answer is (set by the agent; older answers have none).
+#   ANSWERED       an answer checked against its sources
+#   CLARIFY        a question back, because the request was unclear
+#   NOT_FOUND      the knowledge base does not cover it
+#   UNVERIFIED     an answer was written but failed the check, so it was not shown
+#   TICKET_STATUS  the status of one of the customer's own tickets
+#   HANDOVER       the person asked for a human
+#   CHAT           a greeting or thanks, answered without searching
+REPLY_OUTCOMES = ("ANSWERED", "CLARIFY", "NOT_FOUND", "UNVERIFIED", "TICKET_STATUS", "HANDOVER", "CHAT")
 MAX_QUESTION_CHARS = 2000
 # Documents a question can be limited to.
 MAX_SEARCH_SOURCES = 20
@@ -51,7 +66,15 @@ class AIConversation(Base):
     __tablename__ = "ai_conversations"
     __table_args__ = (
         CheckConstraint("length(btrim(title)) > 0", name="ck_ai_conversations_title_nonempty"),
+        CheckConstraint(_one_of("audience", AUDIENCES), name="ck_ai_conversations_audience"),
         UniqueConstraint("workspace_id", "id", name="uq_ai_conversations_workspace_id"),
+        # The ticket a customer's conversation was handed over to (migration 0011).
+        ForeignKeyConstraint(
+            ["workspace_id", "ticket_id"],
+            ["public.tickets.workspace_id", "public.tickets.id"],
+            name="fk_ai_conversations_ticket",
+            ondelete="SET NULL (ticket_id)",
+        ),
         Index("ix_ai_conversations_workspace_creator", "workspace_id", "created_by", "updated_at"),
         {"schema": "public"},
     )
@@ -62,6 +85,10 @@ class AIConversation(Base):
     )
     created_by: Mapped[UUID | None] = _profile_column()
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    # A conversation is only ever shown and continued in the place it was started, so
+    # someone whose role changes cannot read staff answers on Get help (migration 0011).
+    audience: Mapped[str] = mapped_column(String(10), nullable=False, server_default="STAFF")
+    ticket_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
@@ -77,6 +104,11 @@ class AIMessage(Base):
         CheckConstraint("length(btrim(content)) > 0 AND length(content) <= 20000", name="ck_ai_messages_content_length"),
         # Only answers say whether they were based on the knowledge base.
         CheckConstraint("(role = 'ASSISTANT') = (grounded IS NOT NULL)", name="ck_ai_messages_grounded_on_answers"),
+        CheckConstraint(
+            f"outcome IS NULL OR (role = 'ASSISTANT' AND {_one_of('outcome', REPLY_OUTCOMES)})",
+            name="ck_ai_messages_outcome",
+        ),
+        CheckConstraint("steps IS NULL OR role = 'ASSISTANT'", name="ck_ai_messages_steps_on_answers"),
         ForeignKeyConstraint(
             ["workspace_id", "conversation_id"],
             ["public.ai_conversations.workspace_id", "public.ai_conversations.id"],
@@ -94,6 +126,9 @@ class AIMessage(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     grounded: Mapped[bool | None] = mapped_column(Boolean)
     model: Mapped[str | None] = mapped_column(String(100))
+    outcome: Mapped[str | None] = mapped_column(String(20))
+    # How the reply was reached: intent, retries, whether it was checked. Never text.
+    steps: Mapped[dict[str, Any] | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -154,6 +189,7 @@ class AIUsageLog(Base):
     __table_args__ = (
         CheckConstraint(_one_of("operation", USAGE_OPERATIONS), name="ck_ai_usage_logs_operation"),
         CheckConstraint("item_count >= 0", name="ck_ai_usage_logs_item_count"),
+        CheckConstraint(f"audience IS NULL OR {_one_of('audience', AUDIENCES)}", name="ck_ai_usage_logs_audience"),
         Index("ix_ai_usage_logs_workspace_created", "workspace_id", "created_at"),
         {"schema": "public"},
     )
@@ -165,6 +201,9 @@ class AIUsageLog(Base):
     # Null for work done by the background worker.
     user_id: Mapped[UUID | None] = _profile_column()
     operation: Mapped[str] = mapped_column(String(30), nullable=False)
+    # Who the call answered; null for the background worker and calls before migration 0011.
+    # Customer questions count against their own workspace limit.
+    audience: Mapped[str | None] = mapped_column(String(10))
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     item_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     input_tokens: Mapped[int | None] = mapped_column(Integer)

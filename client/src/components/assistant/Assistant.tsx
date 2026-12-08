@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Check, Copy, History, LoaderCircle, MessageSquarePlus, PlugZap, SearchX, SendHorizontal, Trash2, TriangleAlert } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Copy,
+  History,
+  LoaderCircle,
+  MessageSquarePlus,
+  PlugZap,
+  SearchX,
+  SendHorizontal,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 
 import AnswerSources from "@/components/assistant/AnswerSources";
 import AnswerText from "@/components/assistant/AnswerText";
@@ -23,9 +37,9 @@ import {
   askQuestion,
   deleteConversation,
   getConversation,
+  isNotFound,
   listConversations,
   MAX_QUESTION_CHARS,
-  NOT_FOUND_ANSWER,
   plainAnswer,
   type AssistantMessage,
   type ConversationDetail,
@@ -67,7 +81,14 @@ function Answer({ message }: { message: AssistantMessage }) {
   const [showOthers, setShowOthers] = useState(false);
   const [highlighted, setHighlighted] = useState<number | null>(null);
   const sourcesRef = useRef<HTMLDivElement>(null);
-  const notFound = message.content === NOT_FOUND_ANSWER;
+  // Nothing found, or an answer that failed the check and so is not shown: said plainly, with the
+  // sections that were searched still available below.
+  const notFound = isNotFound(message);
+  const unverified = message.outcome === "UNVERIFIED";
+  // A question back or a greeting: no sources to check and nothing to copy.
+  const conversational = message.outcome === "CLARIFY" || message.outcome === "CHAT";
+  // Older answers have no outcome; they were not checked.
+  const answer = !notFound && !unverified && !conversational;
 
   function toggle(rank: number) {
     setOpenRanks((current) => {
@@ -96,9 +117,11 @@ function Answer({ message }: { message: AssistantMessage }) {
         <Bot aria-hidden="true" className="size-4" />
       </span>
       <div className="min-w-0 flex-1 space-y-3">
-        {notFound ? (
+        {notFound || unverified ? (
           <p className="flex items-start gap-2 text-sm leading-6 text-muted-foreground">
-            <SearchX aria-hidden="true" className="mt-1 size-4 shrink-0" />
+            {unverified
+              ? <ShieldAlert aria-hidden="true" className="mt-1 size-4 shrink-0" />
+              : <SearchX aria-hidden="true" className="mt-1 size-4 shrink-0" />}
             {message.content}
           </p>
         ) : (
@@ -108,7 +131,7 @@ function Answer({ message }: { message: AssistantMessage }) {
             onCite={cite}
           />
         )}
-        {!notFound && !message.grounded && (
+        {answer && !message.grounded && (
           <p className="flex items-start gap-1.5 text-xs text-warning">
             <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             This answer doesn't point to a source. Check it against your documents before using it.
@@ -123,7 +146,17 @@ function Answer({ message }: { message: AssistantMessage }) {
           onToggleOthers={() => setShowOthers((value) => !value)}
           highlighted={highlighted}
         />
-        {!notFound && <CopyButton text={plainAnswer(message.content)} />}
+        {answer && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <CopyButton text={plainAnswer(message.content)} />
+            {message.outcome === "ANSWERED" && message.grounded && (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <ShieldCheck aria-hidden="true" className="size-3.5 text-success" />
+                Checked against the sources
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

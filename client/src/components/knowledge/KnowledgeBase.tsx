@@ -26,8 +26,10 @@ import {
   isNotConnected,
   listSources,
   retrySource,
+  updateSourceVisibility,
   type KnowledgeSource,
   type SourceStatus,
+  type SourceVisibility,
 } from "@/lib/knowledge.api";
 import { SAMPLE_SOURCES } from "@/lib/knowledge.samples";
 import { canManageWorkspace } from "@/lib/roles";
@@ -40,7 +42,7 @@ const STATUS_OPTIONS = [
   { value: "PENDING", label: "Pending" },
   { value: "FAILED", label: "Failed" },
 ];
-const SAMPLE_REASON = "These are sample documents, so nothing can be downloaded, retried, or deleted.";
+const SAMPLE_REASON = "These are sample documents, so nothing can be changed, downloaded, retried, or deleted.";
 
 export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSummary }) {
   const { session } = useAuth();
@@ -77,6 +79,19 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
       return queryClient.invalidateQueries({ queryKey: ["knowledge", workspace.id] });
     },
   });
+  const visibilityMutation = useMutation({
+    mutationFn: ({ source, visibility }: { source: KnowledgeSource; visibility: SourceVisibility }) =>
+      updateSourceVisibility(session!.access_token, workspace.id, source.id, visibility),
+    onSuccess: (source) => {
+      setSelected(source);
+      setMessage(
+        source.visibility === "CUSTOMERS"
+          ? `Customers can now get answers from ${source.title}.`
+          : `${source.title} is now for staff only.`,
+      );
+      return queryClient.invalidateQueries({ queryKey: ["knowledge", workspace.id] });
+    },
+  });
   const downloadMutation = useMutation({
     mutationFn: (source: KnowledgeSource) => getDownloadLink(session!.access_token, workspace.id, source.id),
     // The link makes the browser save the file, so the page stays where it is.
@@ -104,6 +119,7 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
   function open(source: KnowledgeSource) {
     retryMutation.reset();
     downloadMutation.reset();
+    visibilityMutation.reset();
     setSelected(source);
     setDetailsOpen(true);
   }
@@ -232,7 +248,9 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
         retrying={retryMutation.isPending}
         onDownload={(source) => downloadMutation.mutate(source)}
         downloading={downloadMutation.isPending}
-        actionError={retryMutation.error?.message ?? downloadMutation.error?.message}
+        onVisibilityChange={canManage ? (source, visibility) => visibilityMutation.mutate({ source, visibility }) : undefined}
+        changingVisibility={visibilityMutation.isPending}
+        actionError={retryMutation.error?.message ?? downloadMutation.error?.message ?? visibilityMutation.error?.message}
         actionsUnavailable={notConnected ? SAMPLE_REASON : undefined}
       />
 

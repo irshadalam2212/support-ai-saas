@@ -5,6 +5,7 @@ import {
   CreditCard,
   Inbox,
   LayoutDashboard,
+  LifeBuoy,
   Settings,
   Users,
   type LucideIcon,
@@ -40,6 +41,7 @@ const groups: NavGroup[] = [
       item("Tickets", "/tickets", Inbox, STAFF),
       // Customers see only their own tickets, at the same address.
       item("My requests", "/tickets", Inbox, ["CUSTOMER"]),
+      item("Get help", "/help", LifeBuoy, ["CUSTOMER"]),
       item("Customers", "/customers", Users, STAFF),
       item("Knowledge base", "/knowledge-base", BookOpen, STAFF),
       item("AI assistant", "/assistant", Bot, STAFF),

@@ -226,12 +226,67 @@ def test_answers_are_checked_against_what_was_expected_and_only_usage_is_saved(d
     checks = check_answers(db, gemini, rag, workspace_id, questions, sleep=lambda _s: None)
     assert [c.passed for c in checks] == [True, False, True, False]
     assert checks[0].cited_titles == {"refund policy"} and checks[1].cited_titles == {"shipping"}
-    assert not checks[2].found
+    assert not checks[2].found and checks[2].outcome == "NOT_FOUND"
+    assert [c.outcome for c in checks] == ["ANSWERED", "ANSWERED", "NOT_FOUND", "ANSWERED"]
     assert len(gemini.generate_calls) == 3
+    # Answered: understand, answer, check. Refused: understand, then a rewrite that found nothing new.
+    assert [c.model_calls for c in checks] == [3, 3, 2, 3]
 
     for model in (AIConversation, AIMessage):
         assert db.scalar(select(func.count()).select_from(model)) == 0
     usage = db.scalars(select(AIUsageLog)).all()
-    assert sorted(u.operation for u in usage) == ["EMBED_QUERY"] * 4 + ["GENERATE_ANSWER"] * 3
+    assert sorted(u.operation for u in usage) == sorted(
+        ["EMBED_QUERY"] * 4 + ["UNDERSTAND"] * 4 + ["GENERATE_ANSWER"] * 3 + ["VERIFY"] * 3 + ["REWRITE"]
+    )
     assert {u.user_id for u in usage} == {None} and {u.workspace_id for u in usage} == {workspace_id}
     assert {u.input_tokens for u in usage if u.operation == "GENERATE_ANSWER"} == {250}
+
+
+def test_answers_that_fail_the_check_count_as_not_answered(db):
+    workspace_id = _workspace(db)
+    _document(db, workspace_id, "Refund policy", "Refunds take five working days.")
+    gemini = FakeGemini()
+    gemini.verdicts = [{"supported": False}]
+    [check] = check_answers(
+        db, gemini, RagSettings(top_k=6, min_similarity=0.3), workspace_id,
+        [q("How long do refunds take?", "Refund policy")], sleep=lambda _s: None,
+    )
+    assert check.outcome == "UNVERIFIED" and not check.passed
+
+
+def test_the_customer_audience_uses_only_shared_documents(db):
+    workspace_id = _workspace(db)
+    _document(db, workspace_id, "Refund policy", "Refunds take five working days.")
+    assert evaluate_rag.ready_titles(db, workspace_id, "CUSTOMER") == []
+    gemini = FakeGemini()
+    [check] = check_answers(
+        db, gemini, RagSettings(top_k=6, min_similarity=0.3), workspace_id,
+        [q("How long do refunds take?", "Refund policy")], sleep=lambda _s: None, audience="CUSTOMER",
+    )
+    assert check.outcome == "NOT_FOUND" and gemini.generate_calls == []
+    scored = score_questions(db, gemini, workspace_id, [q("How long do refunds take?")], top_k=6, audience="CUSTOMER")
+    assert scored[0].sections == []
+
+
+def test_a_failed_attempt_is_retried_and_its_calls_are_still_logged(db):
+    workspace_id = _workspace(db)
+    _document(db, workspace_id, "Refund policy", "Refunds take five working days.")
+    gemini = FakeGemini()
+    original = gemini.generate
+    failures = [AIUnavailable("429")]
+
+    def flaky(system, prompt, **kwargs):
+        if "You check an answer" in system and failures:
+            raise failures.pop()
+        return original(system, prompt, **kwargs)
+
+    gemini.generate = flaky
+    waits = []
+    [check] = check_answers(
+        db, gemini, RagSettings(top_k=6, min_similarity=0.3), workspace_id,
+        [q("How long do refunds take?", "Refund policy")], sleep=waits.append,
+    )
+    assert check.passed and waits == [evaluate_rag.RETRY_WAIT_SECONDS]
+    usage = sorted(u.operation for u in db.scalars(select(AIUsageLog)).all())
+    # First try: embed, understand, answer (the check failed). Second try: all four.
+    assert usage == sorted(["EMBED_QUERY"] * 2 + ["UNDERSTAND"] * 2 + ["GENERATE_ANSWER"] * 2 + ["VERIFY"])

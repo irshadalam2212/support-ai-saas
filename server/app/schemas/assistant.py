@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.ai import MAX_QUESTION_CHARS, MAX_SEARCH_SOURCES
 
+ReplyOutcome = Literal["ANSWERED", "CLARIFY", "NOT_FOUND", "UNVERIFIED", "TICKET_STATUS", "HANDOVER", "CHAT"]
+
 
 class AskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -47,6 +49,8 @@ class AssistantMessage(BaseModel):
     role: Literal["USER", "ASSISTANT"]
     content: str
     grounded: bool | None
+    # What kind of reply an answer is. Null for questions and for answers from before the agent.
+    outcome: ReplyOutcome | None = None
     created_at: datetime
     sources: list[AnswerSource]
 

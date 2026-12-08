@@ -1,6 +1,7 @@
 import { FileText } from "lucide-react";
 
 import SourceStatusBadge from "@/components/knowledge/SourceStatusBadge";
+import { SourceVisibilityBadge } from "@/components/knowledge/SourceVisibility";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDate } from "@/lib/format";
 import { formatBytes, type KnowledgeSource } from "@/lib/knowledge.api";
@@ -28,6 +29,7 @@ export default function SourceList({ sources, onOpen }: { sources: KnowledgeSour
             <TableRow>
               <TableHead className="px-5 text-muted-foreground">Document</TableHead>
               <TableHead className="w-36 px-3 text-muted-foreground">Status</TableHead>
+              <TableHead className="w-32 px-3 text-muted-foreground">Answers for</TableHead>
               <TableHead className="w-24 px-3 text-muted-foreground">Size</TableHead>
               <TableHead className="w-24 px-3 text-muted-foreground">Sections</TableHead>
               <TableHead className="w-32 px-5 text-muted-foreground">Uploaded</TableHead>
@@ -46,6 +48,7 @@ export default function SourceList({ sources, onOpen }: { sources: KnowledgeSour
                   </div>
                 </TableCell>
                 <TableCell className="px-3 py-3"><SourceStatusBadge status={source.status} /></TableCell>
+                <TableCell className="px-3 py-3"><SourceVisibilityBadge visibility={source.visibility} /></TableCell>
                 <TableCell className="px-3 py-3 text-muted-foreground">{formatBytes(source.size_bytes)}</TableCell>
                 <TableCell className="px-3 py-3 text-muted-foreground tabular-nums">{source.chunk_count ?? "—"}</TableCell>
                 <TableCell className="px-5 py-3 text-muted-foreground">{formatDate(source.created_at)}</TableCell>
@@ -60,6 +63,7 @@ export default function SourceList({ sources, onOpen }: { sources: KnowledgeSour
             <OpenButton source={source} onOpen={onOpen} />
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <SourceStatusBadge status={source.status} />
+              <SourceVisibilityBadge visibility={source.visibility} />
               <span>{formatBytes(source.size_bytes)}</span>
               <span>Uploaded {formatDate(source.created_at)}</span>
             </div>

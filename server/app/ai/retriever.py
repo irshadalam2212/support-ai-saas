@@ -31,13 +31,15 @@ def search_sections(
     top_k: int,
     min_similarity: float,
     source_ids: Collection[UUID] | None = None,
+    visibility: str | None = None,
 ) -> list[RetrievedSection]:
     """The closest sections by cosine similarity, best first, above the threshold.
 
     Row Level Security already limits the session to the workspace; the explicit
     filter keeps the query correct on its own. Only Ready documents and vectors
     from the configured model are searched, so models are never mixed.
-    `source_ids` limits the search to those documents.
+    `source_ids` limits the search to those documents, and `visibility` to documents
+    shared that way (CUSTOMERS for answers given to customers).
     """
     if db.get_bind().dialect.name == "postgresql":
         # With the HNSW index (migration 0010), keep scanning until top_k rows pass the
@@ -69,6 +71,8 @@ def search_sections(
     )
     if source_ids is not None:
         query = query.where(DocumentChunk.source_id.in_(list(source_ids)))
+    if visibility is not None:
+        query = query.where(KnowledgeSource.visibility == visibility)
     rows = db.execute(query).all()
     return [
         RetrievedSection(

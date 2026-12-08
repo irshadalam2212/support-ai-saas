@@ -71,6 +71,10 @@ What the worker does with each document:
 
 The worker never logs document text.
 
+### Who answers can come from a document
+
+Each document is **Staff only** (`INTERNAL`, the default for new and existing documents) or shared with **Customers** (`CUSTOMERS`). Staff answers use every Ready document; customer answers use only shared ones. Owners and admins choose when uploading (form field `visibility`) or later with `PATCH /api/v1/workspaces/{id}/knowledge/sources/{sid}` and `{"visibility": "CUSTOMERS"}`; agents and customers get `403`. Keep internal notes, prices you don't publish, and anything about other customers staff only.
+
 ## AI: embeddings and answers (Gemini)
 
 Each document section is turned into an embedding (a list of 768 numbers describing its meaning) so the assistant can find the sections that answer a question. The worker does this after splitting a document; a document shows Ready only once every section has one.
@@ -90,7 +94,7 @@ Embedding is logged in `ai_usage_logs` (operation, model, number of sections), n
 
 ### Asking the assistant
 
-Owners, admins and agents can ask; customers get `403`. Each person sees only their own conversations.
+Owners, admins and agents can ask; customers get `403` (they use Get help, below). Each person sees only their own conversations, and only where they started them: a conversation from the AI assistant never shows on Get help, or the other way round, even if the person's role changes later. Staff answers can use every Ready document, staff only or shared.
 
 | Endpoint | What it does |
 |---|---|
@@ -99,11 +103,34 @@ Owners, admins and agents can ask; customers get `403`. Each person sees only th
 | `GET /api/v1/workspaces/{id}/assistant/conversations/{cid}` | One conversation, with every answer's sources. |
 | `DELETE /api/v1/workspaces/{id}/assistant/conversations/{cid}` | Delete one of your conversations, with its messages and sources. |
 
-How an answer is made:
-1. The question is embedded.
-2. The `RAG_TOP_K` closest sections (default 6) are found. Only sections from Ready documents in this workspace, made with the configured model, are searched. Sections below `RAG_MIN_SIMILARITY` (default 0.5) are dropped.
-3. With no sections left, the answer says the knowledge base doesn't cover it, and the chat model is not called.
-4. Otherwise the model answers from those sections only and cites them as `[1]`, `[2]`. Citations to sections it wasn't given are removed. An answer is marked grounded only when it cites a section.
+How a reply is made (an agent built with LangGraph, `app/ai/agent.py`):
+1. **Understand.** A short model call reads the message and the last 6 messages of the conversation. It decides whether this is a question, a greeting or thanks, too unclear to search for, or (customers only) a request for a person or about a ticket. For a question it writes a search that stands on its own, so "and for sale items?" becomes a full question.
+2. **Search.** The `RAG_TOP_K` closest sections (default 6) are found. Only sections from Ready documents in this workspace, made with the configured model, are searched (customers: shared documents only). Sections below `RAG_MIN_SIMILARITY` (default 0.5) are dropped.
+3. **Answer.** The model answers from those sections only and cites them as `[1]`, `[2]`. Citations to sections it wasn't given are removed. An answer is marked grounded only when it cites a section.
+4. **Retry once.** If nothing was found, or the model says the sections don't answer it, the search is reworded once and tried again. A second miss says the knowledge base doesn't cover it.
+5. **Check.** A last model call compares the answer with its sections. An answer with a claim the sections don't support is **not shown**; the reply says so (staff can still open the sections). An unreadable check counts as a failed one.
+
+Greetings get a fixed reply, and unclear messages a short question back, without searching. A reply usually takes three model calls (understand, answer, check) and never more than five, each with a 30-second timeout and 60 seconds in all. Set `GEMINI_FAST_MODEL` (for example `gemini-2.5-flash-lite`) to use a cheaper model for the understand, reword, and check steps; the answer always uses `GEMINI_CHAT_MODEL`.
+
+Each answer is saved with its `outcome` (`ANSWERED`, `NOT_FOUND`, `UNVERIFIED`, `CLARIFY`, `CHAT`, and for customers `HANDOVER` or `TICKET_STATUS`) and a short record of the steps taken (intent, searches and their best score, whether it was reworded and checked, model calls, time). The record holds no text from the person or the documents.
+
+### Get help (customers)
+
+Signed-in members with the Customer role ask on the Get help page. Staff get `403` here, and customers get `403` on the staff assistant.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/v1/workspaces/{id}/help/ask` | `{"question": "...", "conversation_id": optional}`. Returns the question, the reply, whether to offer the support team (`handover_offered`), and the request number if the conversation was already passed on. |
+| `GET /api/v1/workspaces/{id}/help/conversations` | Your 50 most recent conversations, with their request numbers. |
+| `GET /api/v1/workspaces/{id}/help/conversations/{cid}` | One conversation. |
+| `DELETE /api/v1/workspaces/{id}/help/conversations/{cid}` | Delete one of your conversations. A request made from it stays. |
+| `POST /api/v1/workspaces/{id}/help/conversations/{cid}/handover` | `{"message": "..."}`. Passes the conversation to the support team: see below. |
+
+- Answers come only from documents shared with customers. Customers see which documents an answer cites (title and place), never excerpts, scores, or staff-only documents.
+- **Ticket status.** "Where is my ticket 12?" is answered from the customer's own tickets only, looked up on the server; anyone else's ticket number gets "I couldn't find ticket #12 among your tickets". Without a number, it lists their open tickets.
+- **Handover.** After a not-found or unconfirmed answer, or when the customer asks for a person, the page offers the support team; the customer can also choose it at any time. Nothing is created until the customer confirms with their own message. The ticket gets that message as the customer's first (public) message, plus an internal note from the AI assistant with the conversation, so staff see what was already tried. A conversation becomes at most one ticket, even if confirmed twice at once (`409` the second time).
+- Each customer can ask `AI_CUSTOMER_DAILY_LIMIT` questions (default 50) in any 24 hours, and all customers of a workspace together `AI_CUSTOMER_WORKSPACE_DAILY_LIMIT` (default 500). That pool is counted apart from the team's, so customers can't use up the support team's questions.
+
 
 ### Tuning the threshold
 
@@ -117,9 +144,9 @@ How an answer is made:
    Files in `eval/` other than the example are git-ignored, because they can quote customer documents.
 2. `python -m app.services.evaluate_rag` lists workspaces and their Ready documents.
 3. `python -m app.services.evaluate_rag --workspace <id>` searches only. It shows each question's best scores and, for each threshold from 0.40 to 0.80, how many real questions find their document and how many off-topic ones are refused. It then recommends a value.
-4. Set `RAG_MIN_SIMILARITY` in `.env`, restart the API, and check the answers with `python -m app.services.evaluate_rag --workspace <id> --answers`. Add `--threshold 0.55` to try a value before setting it.
+4. Set `RAG_MIN_SIMILARITY` in `.env`, restart the API, and check the answers with `python -m app.services.evaluate_rag --workspace <id> --answers`. Each question goes through the agent, as a new conversation, and the report shows its outcome. Add `--threshold 0.55` to try a value before setting it, and `--audience CUSTOMER` to see what customers get (only shared documents are searched; expected titles must be shared documents).
 
-The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees. It saves only its Gemini usage, in `ai_usage_logs` with no user (people's questions always have one), so the cost is visible and counts towards the workspace's daily limit. Each question costs one embedding call, plus one answer call with `--answers`. When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
+The command uses the API's restricted login and Row Level Security, so it sees what the assistant sees. It saves only its Gemini usage, in `ai_usage_logs` with no user (people's questions always have one), so the cost is visible and counts towards the workspace's daily limit. Each question costs one embedding call, plus the agent's calls with `--answers` (usually three, at most five). When Google asks it to slow down, it waits 20 seconds and tries again, up to three times.
 
 With `gemini-embedding-001`, unrelated text still scores about 0.45–0.55, and real questions usually score 0.58 or more. So the threshold alone can't separate them, and the model is the second filter: it is told to give partial answers whenever a source is relevant, and to refuse only when none is. On the first set of test questions, 0.5 answered every real question and refused every off-topic one.
 
@@ -129,7 +156,9 @@ With `gemini-embedding-001`, unrelated text still scores about 0.45–0.55, and 
 
 **Privacy.** People can delete their own conversations. When a document is deleted, the text its answers quoted is cleared; the answers keep the document's title and show "Document deleted". Usage rows are kept, because they record cost, not content.
 
-Document text is treated as untrusted: it is wrapped in tags it cannot close (look-alike and invisible characters are normalised first, so disguised tags are caught too), and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; if the document is deleted later, it keeps its title but its excerpt is cleared. Limits: each person can ask 20 questions a minute, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours, shared by everyone in it. Going over either returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted, but no conversation or message is saved.
+Document text is treated as untrusted: it is wrapped in tags it cannot close (look-alike and invisible characters are normalised first, so disguised tags are caught too), and the model is told that nothing inside a source is an instruction. Every section that was given to the model is saved with the answer, marked cited or not; if the document is deleted later, it keeps its title but its excerpt is cleared. Limits: each person can ask 20 questions a minute, each customer `AI_CUSTOMER_DAILY_LIMIT` questions (default 50) a day, and each workspace `AI_DAILY_QUESTION_LIMIT` questions (default 500) in any 24 hours for its support team, plus `AI_CUSTOMER_WORKSPACE_DAILY_LIMIT` (default 500) for its customers. Each usage row records who it answered (STAFF or CUSTOMER; rows from before migration 0011 count as the team's). Going over any of them returns `429`. Each question is counted before Gemini is called, in one step under a lock for the workspace. So requests sent at the same moment can't all get under the limit, and failed attempts count too. When Gemini fails, the response is `503` with a plain message; the attempt is counted and the model calls already made are logged, but no conversation or message is saved.
+
+Every model call is logged in `ai_usage_logs` with its tokens: `EMBED_QUERY` (one per question; the limits count these), `UNDERSTAND`, `GENERATE_ANSWER`, `REWRITE`, `EMBED_REWRITE` (the reworded search), and `VERIFY`.
 
 ## Run the API
 
@@ -201,6 +230,7 @@ Alembic uses the SQLAlchemy models and the same psycopg/TLS URL handling. The mi
 
 - `0004_restricted_roles` removes direct browser writes, protects `alembic_version`, and creates the `supportai_app` role for the API.
 - `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. The customer and ticket endpoints use them.
+- `0011_ai_agent` adds document visibility (every existing document becomes staff only), each answer's outcome and steps, the link from a customer's conversation to the ticket it became (cleared if the ticket is deleted), who each conversation and usage row was for (existing conversations become STAFF), and the agent's usage operations.
 
 The support tables are workspace-owned. Their foreign keys include `workspace_id`, so a row cannot refer to another workspace's customer, member, or ticket. Browser roles have no access at all. Row Level Security limits the `supportai_app` role to the workspace chosen with `app.db.workspace_context.use_workspace`, which must be called only after checking membership; with no workspace chosen it sees no rows. The API role cannot delete tickets, messages, or history, or edit messages and history. A connection as the table owner is not limited by these policies.
 

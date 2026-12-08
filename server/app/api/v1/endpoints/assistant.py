@@ -1,13 +1,13 @@
 """The AI assistant: questions answered from the workspace's knowledge base, with sources.
 
-Staff only (owners, admins, agents) in Phase 6. Each person sees only their own
-conversations.
+Staff only (owners, admins, agents). Each person sees only their own conversations.
+Replies come from the agent (app/ai/agent.py), without the handover to a ticket
+that customers get.
 """
 
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.ai.gemini import GeminiClient, get_gemini
@@ -15,7 +15,7 @@ from app.ai.rag_chain import AssistantError, RagSettings, answer_question
 from app.api.deps import WorkspaceAccess, require_workspace_scope
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.ai import AIConversation, AIMessage, AIMessageSource
+from app.models.ai import AIMessage, AIMessageSource
 from app.schemas.assistant import (
     AnswerSource,
     AskRequest,
@@ -24,6 +24,12 @@ from app.schemas.assistant import (
     ConversationDetail,
     ConversationListResponse,
     ConversationSummary,
+)
+from app.services.conversations import (
+    delete_own_conversation,
+    messages_with_sources,
+    own_conversation,
+    recent_conversations,
 )
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/assistant", tags=["assistant"])
@@ -37,6 +43,7 @@ def get_rag_settings() -> RagSettings:
         top_k=settings.rag_top_k,
         min_similarity=settings.rag_min_similarity,
         daily_limit=settings.ai_daily_question_limit,
+        customer_daily_limit=settings.ai_customer_workspace_daily_limit,
     )
 
 
@@ -46,6 +53,7 @@ def _message(message: AIMessage, sources: list[AIMessageSource]) -> AssistantMes
         role=message.role,
         content=message.content,
         grounded=message.grounded,
+        outcome=message.outcome,
         created_at=message.created_at,
         sources=[
             AnswerSource(
@@ -88,12 +96,7 @@ def list_conversations(
     access: WorkspaceAccess = Depends(staff_access),
     db: Session = Depends(get_db),
 ) -> ConversationListResponse:
-    rows = db.scalars(
-        select(AIConversation)
-        .where(AIConversation.workspace_id == access.workspace.id, AIConversation.created_by == access.membership.user_id)
-        .order_by(AIConversation.updated_at.desc(), AIConversation.id)
-        .limit(50)
-    ).all()
+    rows = recent_conversations(db, access.workspace.id, access.membership.user_id, "STAFF")
     return ConversationListResponse(items=[
         ConversationSummary(id=c.id, title=c.title, created_at=c.created_at, updated_at=c.updated_at) for c in rows
     ])
@@ -105,29 +108,10 @@ def get_conversation(
     access: WorkspaceAccess = Depends(staff_access),
     db: Session = Depends(get_db),
 ) -> ConversationDetail:
-    conversation = db.scalar(
-        select(AIConversation).where(
-            AIConversation.workspace_id == access.workspace.id,
-            AIConversation.id == conversation_id,
-            AIConversation.created_by == access.membership.user_id,
-        )
-    )
+    conversation = own_conversation(db, access.workspace.id, access.membership.user_id, conversation_id, "STAFF")
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    messages = db.scalars(
-        select(AIMessage)
-        .where(AIMessage.workspace_id == access.workspace.id, AIMessage.conversation_id == conversation.id)
-        .order_by(AIMessage.created_at, AIMessage.id)
-    ).all()
-    sources = db.scalars(
-        select(AIMessageSource).where(
-            AIMessageSource.workspace_id == access.workspace.id,
-            AIMessageSource.message_id.in_([m.id for m in messages]),
-        )
-    ).all()
-    by_message: dict[UUID, list[AIMessageSource]] = {}
-    for source in sources:
-        by_message.setdefault(source.message_id, []).append(source)
+    messages, by_message = messages_with_sources(db, access.workspace.id, conversation.id)
     return ConversationDetail(
         id=conversation.id,
         title=conversation.title,
@@ -147,13 +131,5 @@ def delete_conversation(
     access: WorkspaceAccess = Depends(staff_access),
     db: Session = Depends(get_db),
 ) -> None:
-    removed = db.execute(
-        delete(AIConversation).where(
-            AIConversation.workspace_id == access.workspace.id,
-            AIConversation.id == conversation_id,
-            AIConversation.created_by == access.membership.user_id,
-        )
-    ).rowcount
-    if not removed:
+    if not delete_own_conversation(db, access.workspace.id, access.membership.user_id, conversation_id, "STAFF"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    db.commit()

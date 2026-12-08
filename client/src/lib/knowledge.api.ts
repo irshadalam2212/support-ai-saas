@@ -10,6 +10,8 @@ import { ApiError, getErrorDetail } from "@/lib/api";
 import { apiRequest, getFastApiBaseUrl } from "@/lib/fastapi.api";
 
 export const SOURCE_STATUSES = ["PENDING", "PROCESSING", "READY", "FAILED"] as const;
+/** INTERNAL documents answer staff only; CUSTOMERS documents can also answer customers. */
+export const SOURCE_VISIBILITIES = ["INTERNAL", "CUSTOMERS"] as const;
 
 /** Agreed limits. The server will enforce the same ones. */
 export const ACCEPTED_FILES = {
@@ -28,6 +30,7 @@ const sourceSchema = z.object({
   mime_type: z.string(),
   size_bytes: z.number().int().nonnegative(),
   status: z.enum(SOURCE_STATUSES),
+  visibility: z.enum(SOURCE_VISIBILITIES),
   error_message: z.string().nullable(),
   chunk_count: z.number().int().nonnegative().nullable(),
   uploaded_by: z.object({ id: z.string().uuid(), name: z.string().nullable(), email: z.string().nullable() }).nullable(),
@@ -44,6 +47,7 @@ const sourceListSchema = z.object({
 });
 
 export type SourceStatus = (typeof SOURCE_STATUSES)[number];
+export type SourceVisibility = (typeof SOURCE_VISIBILITIES)[number];
 export type KnowledgeSource = z.infer<typeof sourceSchema>;
 export type KnowledgeSourceList = z.infer<typeof sourceListSchema>;
 
@@ -93,6 +97,7 @@ export function uploadSource(
   workspaceId: string,
   file: File,
   title: string,
+  visibility: SourceVisibility,
   onProgress: (percent: number) => void,
   signal?: AbortSignal,
 ): Promise<KnowledgeSource> {
@@ -101,6 +106,7 @@ export function uploadSource(
     const form = new FormData();
     form.append("file", file);
     if (title.trim()) form.append("title", title.trim());
+    form.append("visibility", visibility);
 
     request.open("POST", `${getFastApiBaseUrl()}${sourcesPath(workspaceId)}`);
     request.setRequestHeader("Authorization", `Bearer ${accessToken}`);
@@ -130,6 +136,11 @@ export function uploadSource(
     signal?.addEventListener("abort", () => request.abort());
     request.send(form);
   });
+}
+
+/** Owners and admins choose whether customers may get answers from a document. */
+export async function updateSourceVisibility(accessToken: string, workspaceId: string, sourceId: string, visibility: SourceVisibility) {
+  return toSource(await apiRequest(sourcesPath(workspaceId, sourceId), accessToken, "PATCH", { visibility }));
 }
 
 export async function retrySource(accessToken: string, workspaceId: string, sourceId: string) {

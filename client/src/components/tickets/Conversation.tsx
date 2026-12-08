@@ -47,7 +47,9 @@ function describe(event: TicketEvent): { icon: LucideIcon; text: string } {
 function Message({ message, isMine, customerName }: { message: TicketMessage; isMine: boolean; customerName: string }) {
   const internal = message.visibility === "INTERNAL";
   const fromCustomer = message.sender_type === "CUSTOMER";
-  const sender = isMine ? "You" : name(message.sender, fromCustomer ? customerName : "Support team");
+  // Added by SupportAI itself, such as the assistant conversation a customer's request came from.
+  const fromSystem = message.sender_type === "SYSTEM";
+  const sender = isMine ? "You" : fromSystem ? "AI assistant" : name(message.sender, fromCustomer ? customerName : "Support team");
 
   return (
     <article
