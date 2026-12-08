@@ -22,6 +22,7 @@ import type { WorkspaceSummary } from "@/lib/fastapi.api";
 import {
   ACCEPTED_FILES,
   deleteSource,
+  getDownloadLink,
   isNotConnected,
   listSources,
   retrySource,
@@ -39,7 +40,7 @@ const STATUS_OPTIONS = [
   { value: "PENDING", label: "Pending" },
   { value: "FAILED", label: "Failed" },
 ];
-const NOT_CONNECTED_REASON = "Not available until the knowledge base server is connected.";
+const SAMPLE_REASON = "These are sample documents, so nothing can be downloaded, retried, or deleted.";
 
 export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSummary }) {
   const { session } = useAuth();
@@ -72,9 +73,14 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
     mutationFn: (source: KnowledgeSource) => retrySource(session!.access_token, workspace.id, source.id),
     onSuccess: (source) => {
       setSelected(source);
-      setMessage(`Processing ${source.title} again.`);
+      setMessage(source.status === "FAILED" ? "" : `Processing ${source.title} again.`);
       return queryClient.invalidateQueries({ queryKey: ["knowledge", workspace.id] });
     },
+  });
+  const downloadMutation = useMutation({
+    mutationFn: (source: KnowledgeSource) => getDownloadLink(session!.access_token, workspace.id, source.id),
+    // The link makes the browser save the file, so the page stays where it is.
+    onSuccess: (url) => window.location.assign(url),
   });
   const deleteMutation = useMutation({
     mutationFn: (source: KnowledgeSource) => deleteSource(session!.access_token, workspace.id, source.id),
@@ -91,9 +97,13 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
     (s) => (status === "all" || s.status === status) && `${s.title} ${s.file_name}`.toLowerCase().includes(q.trim().toLowerCase()),
   );
   const showingSamples = notConnected && preview;
+  const items = showingSamples ? sampleItems : sourcesQuery.data?.items ?? [];
+  // The open panel follows the list as it refreshes, so its status stays current.
+  const current = (selected && items.find((s) => s.id === selected.id)) ?? selected;
 
   function open(source: KnowledgeSource) {
     retryMutation.reset();
+    downloadMutation.reset();
     setSelected(source);
     setDetailsOpen(true);
   }
@@ -112,7 +122,7 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
         <EmptyState
           icon={PlugZap}
           title="The knowledge base isn't connected yet"
-          description="Uploading and processing documents need the server part of this feature, which comes next. You can preview the screens with sample documents."
+          description="The API server you're connected to doesn't have the knowledge base yet. Restart it with the latest code and reload this page. Meanwhile, you can preview the screen with sample documents."
           action={
             <Button variant="outline" onClick={() => setPreview(true)}>
               <Eye aria-hidden="true" />
@@ -132,7 +142,6 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
         />
       );
     }
-    const items = showingSamples ? sampleItems : sourcesQuery.data?.items ?? [];
     const total = showingSamples ? sampleItems.length : sourcesQuery.data?.total ?? 0;
     const filtered = q.trim() !== "" || status !== "all";
     if (total === 0) {
@@ -164,7 +173,7 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
     <div className="space-y-6">
       <PageHeader
         title="Knowledge base"
-        description="Documents the support team and the AI assistant draw answers from."
+        description="FAQs, guides, and policies your support answers are based on."
         actions={uploadButton || undefined}
       />
 
@@ -205,19 +214,26 @@ export default function KnowledgeBase({ workspace }: { workspace: WorkspaceSumma
           connected={!notConnected}
           onUploaded={(source) => {
             setUploading(false);
-            setMessage(`${source.title} was uploaded and is being prepared.`);
+            setMessage(
+              source.status === "FAILED"
+                ? `${source.title} was uploaded, but couldn't be prepared: ${source.error_message ?? "unknown reason"}`
+                : `${source.title} was uploaded and is being prepared.`,
+            );
           }}
         />
       )}
 
       <SourceDetailsSheet
-        source={selected}
+        source={current}
         open={detailsOpen}
         onOpenChange={setDetailsOpen}
         onRetry={canManage ? (source) => retryMutation.mutate(source) : undefined}
         onDelete={canManage ? (source) => { deleteMutation.reset(); setSelected(source); setDeleteOpen(true); } : undefined}
         retrying={retryMutation.isPending}
-        actionsUnavailable={notConnected ? NOT_CONNECTED_REASON : undefined}
+        onDownload={(source) => downloadMutation.mutate(source)}
+        downloading={downloadMutation.isPending}
+        actionError={retryMutation.error?.message ?? downloadMutation.error?.message}
+        actionsUnavailable={notConnected ? SAMPLE_REASON : undefined}
       />
 
       {selected && (

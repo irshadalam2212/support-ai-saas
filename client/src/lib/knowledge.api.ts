@@ -1,8 +1,8 @@
 /**
  * Knowledge base API client.
  *
- * These endpoints are planned for Phase 5 and do not exist on the server yet.
- * Until they do, requests fail with 404 and the page says it is not connected.
+ * An API server older than Phase 5 answers these requests with 404; the page then
+ * says the knowledge base isn't connected instead of showing an error.
  */
 import { z } from "zod";
 
@@ -50,6 +50,16 @@ export type KnowledgeSourceList = z.infer<typeof sourceListSchema>;
 function sourcesPath(workspaceId: string, sourceId?: string) {
   const base = `/workspaces/${encodeURIComponent(workspaceId)}/knowledge/sources`;
   return sourceId ? `${base}/${encodeURIComponent(sourceId)}` : base;
+}
+
+// Only https links are followed, so a bad response can never run script in the page.
+const downloadLinkSchema = z.object({ url: z.url({ protocol: /^https$/ }), expires_in: z.number().int().positive() });
+
+/** Documents still processing after this long count as stuck; the server then allows a retry. */
+export const STUCK_AFTER_MS = 15 * 60 * 1000;
+
+export function isStuck(source: KnowledgeSource, now = Date.now()) {
+  return (source.status === "PENDING" || source.status === "PROCESSING") && now - Date.parse(source.updated_at) > STUCK_AFTER_MS;
 }
 
 /** True when the server answers but has no knowledge base endpoints yet. */
@@ -124,6 +134,13 @@ export function uploadSource(
 
 export async function retrySource(accessToken: string, workspaceId: string, sourceId: string) {
   return toSource(await apiRequest(`${sourcesPath(workspaceId, sourceId)}/retry`, accessToken, "POST"));
+}
+
+/** A link to the original file that works for about a minute. */
+export async function getDownloadLink(accessToken: string, workspaceId: string, sourceId: string): Promise<string> {
+  const parsed = downloadLinkSchema.safeParse(await apiRequest(`${sourcesPath(workspaceId, sourceId)}/download`, accessToken, "GET"));
+  if (!parsed.success) throw new Error("SupportAI returned an unexpected download link.");
+  return parsed.data.url;
 }
 
 export async function deleteSource(accessToken: string, workspaceId: string, sourceId: string): Promise<void> {

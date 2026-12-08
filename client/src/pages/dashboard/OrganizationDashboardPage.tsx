@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  BookOpen,
   Bot,
   Building2,
   ChartNoAxesCombined,
@@ -27,7 +26,6 @@ import { cn } from "@/lib/utils";
 
 const upcoming = [
   { icon: Inbox, label: "Customer chat", detail: "A public page where customers ask questions" },
-  { icon: BookOpen, label: "Knowledge base", detail: "Documents that answers are based on" },
   { icon: Bot, label: "AI assistant", detail: "Suggested answers with sources" },
   { icon: ChartNoAxesCombined, label: "Analytics", detail: "Ticket volume and response times" },
 ];

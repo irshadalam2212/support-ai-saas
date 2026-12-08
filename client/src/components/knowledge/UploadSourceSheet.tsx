@@ -54,7 +54,7 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-4">
         {notConnected && (
           <Notice tone="info">
-            Uploading isn't connected yet. You can try choosing a file, but nothing will be sent or saved.
+            The API server doesn't have the knowledge base yet. You can try choosing a file, but nothing will be sent or saved.
           </Notice>
         )}
         {uploadMutation.isError && !cancelled && !notConnected && <Notice tone="error">{uploadMutation.error.message}</Notice>}
@@ -91,8 +91,8 @@ function UploadForm({ workspaceId, connected, onUploaded, onCancel }: UploadForm
 
         <div className="rounded-lg border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
           After uploading, the text is read and split into sections in the background. The document shows
-          <strong className="font-medium text-foreground"> Ready</strong> when the AI assistant can use it.
-          Scanned images without text cannot be read.
+          <strong className="font-medium text-foreground"> Ready</strong> when that is done. Scanned PDFs without
+          text and password-protected PDFs cannot be read.
         </div>
       </div>
       <div className="flex flex-col-reverse gap-2 border-t p-4 sm:flex-row sm:justify-end">
@@ -118,7 +118,7 @@ export default function UploadSourceSheet({ open, onOpenChange, ...formProps }: 
       <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-md">
         <SheetHeader>
           <SheetTitle>Upload a document</SheetTitle>
-          <SheetDescription>Add a file your team and the AI assistant can draw answers from.</SheetDescription>
+          <SheetDescription>Add an FAQ, guide, or policy to this workspace's knowledge base.</SheetDescription>
         </SheetHeader>
         {/* Rendered only while open, so each upload starts fresh. */}
         {open && <UploadForm {...formProps} onCancel={() => onOpenChange(false)} />}

@@ -41,6 +41,7 @@ const groups: NavGroup[] = [
       // Customers see only their own tickets, at the same address.
       item("My requests", "/tickets", Inbox, ["CUSTOMER"]),
       item("Customers", "/customers", Users, STAFF),
+      item("Knowledge base", "/knowledge-base", BookOpen, STAFF),
       // Team members is a tab inside Settings.
       item("Settings", "/settings", Settings),
     ],
@@ -48,7 +49,6 @@ const groups: NavGroup[] = [
   {
     label: "Coming soon",
     items: [
-      item("Knowledge base", "/knowledge-base", BookOpen, STAFF),
       item("AI assistant", "/assistant", Bot, STAFF),
       item("Analytics", "/analytics", ChartNoAxesCombined, STAFF),
       item("Billing", "/billing", CreditCard, MANAGERS),
