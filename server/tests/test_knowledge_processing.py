@@ -26,6 +26,7 @@ from app.services.knowledge_text import CHUNK_SIZE, UnreadableDocument, split_do
 from app.services.storage import SupabaseStorage
 from app.workers import tasks
 from app.workers.celery_app import broker_settings
+from fake_gemini import FakeGemini, word_vector
 from fake_storage import FakeStorage
 from pdf_samples import encrypt_pdf, make_pdf
 from sqlite_db import create_sqlite_engine
@@ -107,6 +108,7 @@ class Workbench:
         self.engine = create_sqlite_engine()
         self.fake = FakeStorage()
         self.storage = SupabaseStorage("https://p.supabase.co", "key", "kb", transport=httpx.MockTransport(self.fake))
+        self.gemini = FakeGemini()
         self.workspace = uuid4()
         owner = uuid4()
         with Session(self.engine) as db:
@@ -134,6 +136,7 @@ class Workbench:
 
     def run(self, source_id, **kwargs):
         kwargs.setdefault("storage", self.storage)
+        kwargs.setdefault("embedder", self.gemini)
         return process_source(self.sessions, kwargs.pop("storage"), self.workspace, source_id, **kwargs)
 
     def source(self, source_id):
@@ -268,7 +271,7 @@ def test_a_document_stuck_in_processing_is_taken_over_but_a_recent_one_is_not(be
 
 def test_another_workspaces_document_is_never_touched(bench):
     source_id = bench.add()
-    assert process_source(bench.sessions, bench.storage, uuid4(), source_id) == "SKIPPED"
+    assert process_source(bench.sessions, bench.storage, uuid4(), source_id, embedder=bench.gemini) == "SKIPPED"
     assert bench.source(source_id).status == "PENDING"
 
 
@@ -304,7 +307,7 @@ def test_with_redis_the_job_is_sent_to_the_worker(monkeypatch):
 def test_the_task_retries_temporary_problems_then_gives_up(monkeypatch):
     calls = []
 
-    def flaky(_sessions, _storage, _workspace, _source, *, last_try):
+    def flaky(_sessions, _storage, _workspace, _source, *, embedder, last_try):
         calls.append(last_try)
         raise TryAgainLater
 
@@ -347,3 +350,134 @@ def test_a_fresh_worker_process_knows_every_linked_table():
     )
     result = subprocess.run([sys.executable, "-c", check], capture_output=True, text=True, timeout=120)
     assert result.stdout.strip() == "ok", result.stderr[-800:]
+
+
+# Embeddings
+
+
+def _embeddings(bench, source_id):
+    with Session(bench.engine) as db:
+        return db.execute(
+            select(DocumentChunk.chunk_index, DocumentChunk.embedding, DocumentChunk.embedding_model)
+            .where(DocumentChunk.source_id == source_id)
+            .order_by(DocumentChunk.chunk_index)
+        ).all()
+
+
+def test_every_section_is_stored_with_its_embedding_and_model(bench):
+    source_id = bench.add(make_pdf(["Refunds take five days.", "Shipping is 2 days."]), mime="application/pdf")
+    assert bench.run(source_id) == "READY"
+    rows = _embeddings(bench, source_id)
+    assert [(i, model) for i, _, model in rows] == [(0, "gemini-embedding-001"), (1, "gemini-embedding-001")]
+    assert rows[0].embedding == pytest.approx(word_vector("Refunds take five days."))
+    # One request for the whole document, with its title for context.
+    assert bench.gemini.document_calls == [(["Refunds take five days.", "Shipping is 2 days."], "Doc")]
+
+
+def test_embedding_is_logged_as_usage_without_any_text(bench):
+    from app.models.ai import AIUsageLog
+
+    source_id = bench.add()
+    bench.run(source_id)
+    with Session(bench.engine) as db:
+        log = db.scalars(select(AIUsageLog)).one()
+    assert (log.workspace_id, log.user_id, log.operation, log.model, log.item_count) == (
+        bench.workspace, None, "EMBED_DOCUMENT", "gemini-embedding-001", 1
+    )
+
+
+def test_reprocessing_with_a_new_model_replaces_every_vector(bench):
+    source_id = bench.add()
+    bench.run(source_id)
+    bench.gemini.embedding_model = "newer-model"
+    with Session(bench.engine) as db:
+        db.get(KnowledgeSource, source_id).status = "PENDING"
+        db.commit()
+    bench.run(source_id)
+    assert {model for _, _, model in _embeddings(bench, source_id)} == {"newer-model"}
+
+
+def test_a_busy_ai_service_is_retried_then_reported(bench):
+    from app.ai.gemini import AIUnavailable
+
+    source_id = bench.add()
+    bench.gemini.error = AIUnavailable("busy")
+    with pytest.raises(TryAgainLater):
+        bench.run(source_id, last_try=False)
+    assert bench.source(source_id).status == "PENDING"
+    assert bench.run(source_id, last_try=True) == "FAILED"
+    assert bench.source(source_id).error_message == knowledge_processing.AI_DOWN
+    assert bench.chunks(source_id) == []
+
+
+def test_a_rejected_key_fails_at_once_with_its_reason(bench):
+    from app.ai.gemini import AIRejected
+
+    source_id = bench.add()
+    bench.gemini.error = AIRejected("The AI service rejected the request. Check the Gemini API key and quota.")
+    assert bench.run(source_id, last_try=False) == "FAILED"
+    assert "Check the Gemini API key" in bench.source(source_id).error_message
+
+
+def test_without_gemini_configured_the_document_fails_clearly(bench):
+    source_id = bench.add()
+    assert bench.run(source_id, embedder=None) == "FAILED"
+    assert bench.source(source_id).error_message == knowledge_processing.AI_NOT_SET_UP
+
+
+def test_a_vector_size_that_does_not_match_the_database_is_refused(bench):
+    source_id = bench.add()
+    assert bench.run(source_id, embedder=FakeGemini(dimensions=1536)) == "FAILED"
+    assert "EMBEDDING_DIMENSIONS" in bench.source(source_id).error_message
+    assert bench.gemini.document_calls == []
+
+
+# Backfill
+
+
+def test_backfill_finds_ready_documents_without_current_vectors(bench):
+    from app.services.embed_missing import documents_to_embed, queue_documents
+
+    current = bench.add()
+    bench.run(current)
+    old_model = bench.add()
+    bench.gemini.embedding_model = "old-model"
+    bench.run(old_model)
+    bench.gemini.embedding_model = "gemini-embedding-001"
+    never = bench.add()
+    bench.run(never, embedder=None)  # FAILED: not Ready, so not picked up
+    no_vectors = bench.add()
+    bench.run(no_vectors)
+    with Session(bench.engine) as db:
+        for chunk in db.scalars(select(DocumentChunk).where(DocumentChunk.source_id == no_vectors)):
+            chunk.embedding, chunk.embedding_model = None, None
+        db.commit()
+
+    with Session(bench.engine) as db:
+        found = documents_to_embed(db, "gemini-embedding-001")
+        assert {source for _, source, _ in found} == {old_model, no_vectors}
+        sent = []
+        assert queue_documents(db, found, enqueue=lambda w, s: sent.append(s)) == 2
+    assert set(sent) == {old_model, no_vectors}
+    assert {bench.source(s).status for s in sent} == {"PENDING"}
+    assert bench.source(current).status == "READY"
+
+    for source_id in sent:
+        assert bench.run(source_id) == "READY"
+    with Session(bench.engine) as db:
+        assert documents_to_embed(db, "gemini-embedding-001") == []
+
+
+def test_backfill_puts_a_document_back_when_it_cannot_be_queued(bench):
+    from app.services.embed_missing import queue_documents
+    from app.services.knowledge_queue import QueueUnavailable
+
+    source_id = bench.add()
+    bench.run(source_id)
+
+    def unavailable(_w, _s):
+        raise QueueUnavailable("not set up")
+
+    with Session(bench.engine) as db, pytest.raises(QueueUnavailable):
+        queue_documents(db, [(bench.workspace, source_id, "Doc")], enqueue=unavailable)
+    assert bench.source(source_id).status == "READY"

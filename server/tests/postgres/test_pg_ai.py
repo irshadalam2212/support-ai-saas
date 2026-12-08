@@ -1,0 +1,239 @@
+"""Assistant tables and vector search on real PostgreSQL: isolation, privileges, integrity."""
+
+import hashlib
+import math
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.orm import Session
+
+from app.db.vector import cosine_distance, query_vector
+from app.db.workspace_context import use_workspace
+from app.models.knowledge import EMBEDDING_DIMENSIONS, DocumentChunk
+
+TABLES = ("ai_conversations", "ai_messages", "ai_message_sources", "ai_usage_logs")
+
+
+def _insert(connection, table: str, **values) -> None:
+    columns = ", ".join(values)
+    placeholders = ", ".join(f":{name}" for name in values)
+    connection.execute(text(f"INSERT INTO public.{table} ({columns}) VALUES ({placeholders})"), values)
+
+
+def _tenant(database, connection, label: str) -> dict:
+    """A workspace with one document section, and one question answered from it."""
+    ids = {name: uuid4() for name in ("workspace", "source", "chunk", "conversation", "question", "answer")}
+    ids["owner"] = database.new_user()
+    _insert(connection, "profiles", id=ids["owner"])
+    _insert(connection, "workspaces", id=ids["workspace"], name=label, slug=f"ai-{ids['workspace'].hex}", created_by=ids["owner"])
+    _insert(
+        connection, "knowledge_sources",
+        id=ids["source"], workspace_id=ids["workspace"], title="Refunds", file_name="r.md",
+        storage_path=f"{ids['workspace']}/{ids['source']}/r.md", mime_type="text/markdown", size_bytes=10,
+        content_sha256=hashlib.sha256(ids["source"].bytes).hexdigest(),
+    )
+    _insert(
+        connection, "document_chunks",
+        id=ids["chunk"], workspace_id=ids["workspace"], source_id=ids["source"], chunk_index=0,
+        content="Refunds take five days.", char_count=23,
+    )
+    _insert(connection, "ai_conversations", id=ids["conversation"], workspace_id=ids["workspace"], created_by=ids["owner"], title="Refunds?")
+    _insert(connection, "ai_messages", id=ids["question"], workspace_id=ids["workspace"], conversation_id=ids["conversation"], role="USER", content="How long?")
+    _insert(
+        connection, "ai_messages",
+        id=ids["answer"], workspace_id=ids["workspace"], conversation_id=ids["conversation"], role="ASSISTANT",
+        content="Five days [1].", grounded=True, model="flash",
+    )
+    _insert(
+        connection, "ai_message_sources",
+        id=uuid4(), workspace_id=ids["workspace"], message_id=ids["answer"], chunk_id=ids["chunk"], source_id=ids["source"],
+        rank=1, similarity=0.82, cited=True, document_title="Refunds", excerpt="Refunds take five days.",
+    )
+    _insert(connection, "ai_usage_logs", id=uuid4(), workspace_id=ids["workspace"], user_id=ids["owner"], operation="GENERATE_ANSWER", model="flash", input_tokens=100, output_tokens=5)
+    return ids
+
+
+@pytest.fixture
+def tenants(database):
+    with database.owner.begin() as connection:
+        created = _tenant(database, connection, "A"), _tenant(database, connection, "B")
+    yield created
+    with database.owner.begin() as connection:
+        for tenant in created:
+            connection.execute(text("DELETE FROM public.workspaces WHERE id = :id"), {"id": tenant["workspace"]})
+
+
+@pytest.fixture(scope="module")
+def api_engine(database):
+    engine = database.api_engine()
+    yield engine
+    engine.dispose()
+
+
+def _scope(connection, tenant: dict) -> None:
+    connection.execute(text("SELECT set_config('app.workspace_id', :id, true)"), {"id": str(tenant["workspace"])})
+
+
+def _workspaces_in(connection, table: str) -> set:
+    return {row[0] for row in connection.execute(text(f"SELECT workspace_id FROM public.{table}"))}
+
+
+@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_the_browser_cannot_reach_ai_tables(database, tenants, role, table):
+    for statement in (f"SELECT * FROM public.{table}", f"DELETE FROM public.{table}"):
+        with database.as_role(role, tenants[0]["owner"]) as connection:
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                connection.execute(text(statement))
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_the_api_sees_only_the_chosen_workspace(api_engine, tenants, table):
+    with api_engine.begin() as connection:
+        assert _workspaces_in(connection, table) == set()
+    for tenant in tenants:
+        with api_engine.begin() as connection:
+            _scope(connection, tenant)
+            assert _workspaces_in(connection, table) == {tenant["workspace"]}
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE public.ai_messages SET content = 'Edited'",
+        "DELETE FROM public.ai_messages",
+        "UPDATE public.ai_message_sources SET cited = false",
+        "DELETE FROM public.ai_message_sources",
+        "UPDATE public.ai_usage_logs SET input_tokens = 0",
+        "DELETE FROM public.ai_usage_logs",
+        "DELETE FROM public.ai_conversations",
+    ],
+)
+def test_the_record_of_answers_and_usage_cannot_be_rewritten(api_engine, tenants, statement):
+    with api_engine.connect() as connection:
+        _scope(connection, tenants[0])
+        with pytest.raises(ProgrammingError, match="permission denied"):
+            connection.execute(text(statement))
+
+
+def test_the_api_cannot_add_to_another_workspaces_conversation(api_engine, tenants):
+    a, b = tenants
+    with api_engine.connect() as connection:
+        _scope(connection, a)
+        with pytest.raises(ProgrammingError, match="row-level security"):
+            _insert(connection, "ai_messages", id=uuid4(), workspace_id=b["workspace"], conversation_id=b["conversation"], role="USER", content="Hi")
+
+
+def _refused(database, table, constraint=None, **values):
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match=constraint):
+            _insert(connection, table, **values)
+
+
+def test_sources_cannot_point_at_another_workspaces_sections(database, tenants):
+    a, b = tenants
+    _refused(
+        database, "ai_message_sources", "fk_ai_message_sources_chunk",
+        id=uuid4(), workspace_id=a["workspace"], message_id=a["answer"], chunk_id=b["chunk"],
+        rank=2, similarity=0.5, cited=False, document_title="X", excerpt="X",
+    )
+    _refused(
+        database, "ai_messages",
+        id=uuid4(), workspace_id=a["workspace"], conversation_id=b["conversation"], role="USER", content="Hi",
+    )
+
+
+@pytest.mark.parametrize(
+    ("values", "constraint"),
+    [
+        ({"role": "SYSTEM", "content": "x"}, "ck_ai_messages_role"),
+        ({"role": "USER", "content": "  "}, "ck_ai_messages_content_length"),
+        ({"role": "ASSISTANT", "content": "x"}, "ck_ai_messages_grounded_on_answers"),
+        ({"role": "USER", "content": "x", "grounded": False}, "ck_ai_messages_grounded_on_answers"),
+    ],
+)
+def test_invalid_messages_are_rejected(database, tenants, values, constraint):
+    a, _ = tenants
+    _refused(database, "ai_messages", constraint, id=uuid4(), workspace_id=a["workspace"], conversation_id=a["conversation"], **values)
+
+
+def test_deleting_a_document_keeps_the_answer_and_its_quoted_source(database, tenants):
+    a, b = tenants
+    with database.owner.begin() as connection:
+        connection.execute(text("DELETE FROM public.knowledge_sources WHERE id = :id"), {"id": a["source"]})
+        rows = connection.execute(text("SELECT workspace_id, chunk_id, source_id, document_title, excerpt FROM public.ai_message_sources")).all()
+    by_workspace = {row.workspace_id: row for row in rows}
+    kept = by_workspace[a["workspace"]]
+    assert (kept.chunk_id, kept.source_id, kept.document_title, kept.excerpt) == (None, None, "Refunds", "Refunds take five days.")
+    assert by_workspace[b["workspace"]].chunk_id == b["chunk"]
+
+
+def test_deleting_a_workspace_removes_its_assistant_history_only(database, tenants):
+    a, b = tenants
+    with database.owner.begin() as connection:
+        connection.execute(text("DELETE FROM public.workspaces WHERE id = :id"), {"id": a["workspace"]})
+        for table in TABLES:
+            remaining = _workspaces_in(connection, table)
+            assert a["workspace"] not in remaining and b["workspace"] in remaining, table
+
+
+# Vector search (needs pgvector: run against a Supabase test project)
+
+
+def _unit(*leading: float) -> list[float]:
+    values = list(leading) + [0.0] * (EMBEDDING_DIMENSIONS - len(leading))
+    length = math.sqrt(sum(v * v for v in values))
+    return [v / length for v in values]
+
+
+def test_vector_search_is_ranked_by_meaning_and_limited_to_the_workspace(pgvector, tenants, api_engine):
+    a, b = tenants
+    with Session(api_engine) as db:
+        use_workspace(db, a["workspace"])
+        for index, vector in enumerate([_unit(1, 0), _unit(0, 1), _unit(1, 1)], start=1):
+            db.add(DocumentChunk(
+                id=uuid4(), workspace_id=a["workspace"], source_id=a["source"], chunk_index=index,
+                content=f"Section {index}", char_count=9, chunk_metadata={}, embedding=vector, embedding_model="m",
+            ))
+        db.commit()
+    with Session(api_engine) as db:
+        use_workspace(db, b["workspace"])
+        db.add(DocumentChunk(
+            id=uuid4(), workspace_id=b["workspace"], source_id=b["source"], chunk_index=1,
+            content="Other workspace", char_count=15, chunk_metadata={}, embedding=_unit(1, 0), embedding_model="m",
+        ))
+        db.commit()
+
+    with Session(api_engine) as db:
+        use_workspace(db, a["workspace"])
+        distance = cosine_distance(DocumentChunk.embedding, query_vector(_unit(1, 0.1), EMBEDDING_DIMENSIONS))
+        rows = db.execute(
+            select(DocumentChunk.content, (1.0 - distance).label("similarity"))
+            .where(DocumentChunk.embedding.is_not(None))
+            .order_by(distance)
+        ).all()
+        stored = db.scalar(select(DocumentChunk.embedding).where(DocumentChunk.chunk_index == 1))
+    assert [row.content for row in rows] == ["Section 1", "Section 3", "Section 2"]
+    assert rows[0].similarity > rows[1].similarity > rows[2].similarity
+    assert len(stored) == EMBEDDING_DIMENSIONS and math.isclose(stored[0], 1.0, abs_tol=1e-6)
+
+
+def test_a_vector_is_always_stored_with_its_model(pgvector, tenants):
+    a, _ = tenants
+    with pgvector.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="ck_document_chunks_embedding_model"):
+            connection.execute(
+                text("UPDATE public.document_chunks SET embedding_model = 'm' WHERE id = :id"), {"id": a["chunk"]}
+            )
+
+
+def test_vectors_of_the_wrong_size_are_refused(pgvector, tenants):
+    a, _ = tenants
+    with pgvector.owner.connect() as connection:
+        with pytest.raises(Exception, match="expected 768 dimensions"):
+            connection.execute(
+                text("UPDATE public.document_chunks SET embedding = '[1,2,3]', embedding_model = 'm' WHERE id = :id"),
+                {"id": a["chunk"]},
+            )

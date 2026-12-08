@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "knowledge-sources"
     # Celery's queue for background document processing (Upstash gives a rediss:// URL).
     redis_url: SecretStr | None = None
+    # Gemini, for embeddings and answers. The vector size is fixed by the database
+    # column; changing model or size needs a migration and re-embedding.
+    gemini_api_key: SecretStr | None = None
+    gemini_embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+    gemini_chat_model: str | None = None
+    rag_top_k: int = 6
+    rag_min_similarity: float = 0.6
     frontend_base_url: str = "http://localhost:5173"
     smtp_host: str | None = None
     smtp_port: int = 587

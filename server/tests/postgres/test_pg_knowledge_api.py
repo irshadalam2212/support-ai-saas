@@ -11,6 +11,7 @@ from app.main import app
 from app.services.knowledge_queue import get_enqueue
 from app.services.storage import SupabaseStorage, get_storage
 from test_pg_api import api  # noqa: F401  (fixture: the real routes using the restricted role)
+from fake_gemini import FakeGemini
 from fake_storage import FakeStorage
 
 
@@ -84,7 +85,8 @@ def test_documents_stay_inside_their_workspace(kb):
     assert api.call(owner_b, "GET", base_a).status_code == 404
 
 
-def test_processing_works_under_row_level_security(kb, database):
+def test_processing_works_under_row_level_security(kb, pgvector):
+    database = pgvector
     from sqlalchemy import text
     from sqlalchemy.orm import Session
 
@@ -96,7 +98,7 @@ def test_processing_works_under_row_level_security(kb, database):
     outcomes = []
     # Runs the worker's code at once, with the same restricted role the worker uses.
     app.dependency_overrides[get_enqueue] = lambda: lambda workspace_id, source_id: outcomes.append(
-        process_source(lambda: Session(engine, autoflush=False), storage, workspace_id, source_id)
+        process_source(lambda: Session(engine, autoflush=False), storage, workspace_id, source_id, embedder=FakeGemini())
     )
     try:
         owner, _, base = _setup(api)
@@ -122,7 +124,8 @@ def test_processing_works_under_row_level_security(kb, database):
         engine.dispose()
 
 
-def test_two_workers_never_prepare_the_same_document_at_once(kb, database):
+def test_two_workers_never_prepare_the_same_document_at_once(kb, pgvector):
+    database = pgvector
     from sqlalchemy import text
     from sqlalchemy.orm import Session
 
@@ -139,8 +142,8 @@ def test_two_workers_never_prepare_the_same_document_at_once(kb, database):
             first_worker.execute(
                 text("SELECT id FROM public.knowledge_sources WHERE id = :id FOR UPDATE"), {"id": source["id"]}
             )
-            assert process_source(lambda: Session(engine), storage, workspace_id, source["id"]) == "SKIPPED"
+            assert process_source(lambda: Session(engine), storage, workspace_id, source["id"], embedder=FakeGemini()) == "SKIPPED"
             first_worker.rollback()
-        assert process_source(lambda: Session(engine), storage, workspace_id, source["id"]) == "READY"
+        assert process_source(lambda: Session(engine), storage, workspace_id, source["id"], embedder=FakeGemini()) == "READY"
     finally:
         engine.dispose()

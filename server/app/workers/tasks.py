@@ -6,11 +6,12 @@ from uuid import UUID
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.exc import OperationalError
 
+from app.ai.gemini import gemini_from_settings
 from app.db.session import SessionLocal
 
 # Every table must be known before the first query. The API loads them through its
 # routes, but a worker process starts here, so linked tables are loaded explicitly.
-from app.models import knowledge, profile, support, workspace  # noqa: F401
+from app.models import ai, knowledge, profile, support, workspace  # noqa: F401
 from app.services.knowledge_processing import TryAgainLater, mark_failed, process_source
 from app.services.storage import storage_from_settings
 from app.workers.celery_app import celery_app
@@ -26,7 +27,9 @@ def process_source_task(self, workspace_id: str, source_id: str) -> str:
     workspace, source = UUID(workspace_id), UUID(source_id)
     last_try = self.request.retries >= MAX_RETRIES
     try:
-        outcome = process_source(SessionLocal, storage_from_settings(), workspace, source, last_try=last_try)
+        outcome = process_source(
+            SessionLocal, storage_from_settings(), workspace, source, embedder=gemini_from_settings(), last_try=last_try
+        )
     except (TryAgainLater, OperationalError) as error:
         if last_try:
             # The database may be down too; the document then counts as stuck and can be retried.

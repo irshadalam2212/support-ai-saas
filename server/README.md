@@ -71,6 +71,23 @@ What the worker does with each document:
 
 The worker never logs document text.
 
+## AI: embeddings and answers (Gemini)
+
+Each document section is turned into an embedding (a list of 768 numbers describing its meaning) so the assistant can find the sections that answer a question. The worker does this after splitting a document; a document shows Ready only once every section has one.
+
+1. Create a key at Google AI Studio (Get API key) and set `GEMINI_API_KEY` in `server/.env`. On the free tier Google may use what is sent to improve its products; use a paid key before real customer documents go in.
+2. Run `python -m app.services.check_gemini`. It confirms the key, that `gemini-embedding-001` returns 768 values, and that `GEMINI_CHAT_MODEL` answers. Without `GEMINI_CHAT_MODEL` it lists the models your key can use.
+3. Documents that were Ready before embeddings existed need them added once. With the worker running:
+
+   ```powershell
+   python -m app.services.embed_missing          # lists the documents
+   python -m app.services.embed_missing --queue  # processes them again
+   ```
+
+The vector size is fixed by the database column (migration `0008`). Every vector records the model that made it, and search only uses vectors from the configured model, so models are never mixed. To change model: set `GEMINI_EMBEDDING_MODEL` and run `embed_missing --queue`. To change the size: a new migration is needed first.
+
+Embedding is logged in `ai_usage_logs` (operation, model, number of sections), never the text.
+
 ## Run the API
 
 ```powershell

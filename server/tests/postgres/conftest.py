@@ -1,6 +1,8 @@
 """Tests against a real PostgreSQL server. Skipped unless TEST_DATABASE_URL is set.
 
 The database must be disposable and must not contain the application tables.
+Without pgvector (plain local PostgreSQL), migrations stop before the vector
+column and vector tests are skipped; a Supabase test project runs everything.
 The real migrations are applied, then reverted. On plain PostgreSQL the parts
 that Supabase normally provides (the auth schema and browser roles) are created
 first and removed afterwards; on an empty Supabase test project they already exist.
@@ -24,6 +26,8 @@ from app.db.session import build_sqlalchemy_url
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 BROWSER_ROLES = ("anon", "authenticated", "service_role")
+# The last migration that does not need pgvector.
+WITHOUT_PGVECTOR = "0007_ai_conversations"
 
 
 def _refuse_application_database(test_url: str) -> None:
@@ -100,6 +104,7 @@ class Database:
         self.url = build_sqlalchemy_url(url)
         self.owner = create_engine(self.url, poolclass=NullPool)
         self.users: list[UUID] = []
+        self.has_pgvector = False
 
     def new_user(self) -> UUID:
         user_id = uuid4()
@@ -149,10 +154,11 @@ def database():
         if _exists(connection, "to_regclass('public.profiles')"):
             pytest.exit("The test database already has application tables. Use an empty one.", returncode=2)
         had_version_table = _exists(connection, "to_regclass('public.alembic_version')")
+        db.has_pgvector = bool(connection.scalar(text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")))
         created = _create_supabase_stand_in(connection)
 
     try:
-        _migrate(test_url, command.upgrade, "head")
+        _migrate(test_url, command.upgrade, "head" if db.has_pgvector else WITHOUT_PGVECTOR)
         with db.owner.begin() as connection:
             # Lets the test connection switch into the API role.
             connection.execute(text("GRANT supportai_app TO CURRENT_USER"))
@@ -170,3 +176,11 @@ def database():
                 connection.execute(text("DROP TABLE IF EXISTS public.alembic_version"))
             _remove_supabase_stand_in(connection, created)
         db.owner.dispose()
+
+
+@pytest.fixture
+def pgvector(database):
+    """For tests of vector search, which need the pgvector extension."""
+    if not database.has_pgvector:
+        pytest.skip("pgvector is not installed on this PostgreSQL server; use a Supabase test project")
+    return database

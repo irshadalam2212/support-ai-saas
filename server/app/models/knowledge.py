@@ -1,7 +1,7 @@
 """Knowledge base documents and the sections prepared from them.
 
-Both tables belong to one workspace. Embeddings are added in Phase 6, once the
-embedding model and its vector size are confirmed.
+Both tables belong to one workspace. Each section's embedding (migration 0008)
+records the model that made it, so vectors from different models are never mixed.
 """
 
 from datetime import datetime
@@ -25,8 +25,11 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.db.vector import Vector
+
 from app.db.base import Base
 
+EMBEDDING_DIMENSIONS = 768  # fixed by migration 0008; changing it needs a new migration
 SOURCE_STATUSES = ("PENDING", "PROCESSING", "READY", "FAILED")
 SOURCE_MIME_TYPES = ("application/pdf", "text/plain", "text/markdown")
 MAX_SOURCE_BYTES = 5 * 1024 * 1024
@@ -98,6 +101,9 @@ class DocumentChunk(Base):
             ondelete="CASCADE",
         ),
         UniqueConstraint("source_id", "chunk_index", name="uq_document_chunks_source_index"),
+        UniqueConstraint("workspace_id", "id", name="uq_document_chunks_workspace_id"),
+        # A vector is always stored with the name of the model that made it.
+        CheckConstraint("(embedding IS NULL) = (embedding_model IS NULL)", name="ck_document_chunks_embedding_model"),
         Index("ix_document_chunks_workspace_source", "workspace_id", "source_id"),
         {"schema": "public"},
     )
@@ -113,3 +119,6 @@ class DocumentChunk(Base):
         "metadata", JSON().with_variant(JSONB(), "postgresql"), nullable=False, server_default="{}"
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # Loaded only when asked for: 768 numbers per section are rarely needed.
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS), deferred=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100), deferred=True)

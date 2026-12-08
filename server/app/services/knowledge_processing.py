@@ -1,4 +1,5 @@
-"""Preparing one knowledge base document: claim it, read it, split it, save the sections.
+"""Preparing one knowledge base document: claim it, read it, split it, embed the
+sections, and save them with their vectors.
 
 Safe to run more than once for the same document. Only a PENDING document (or
 one stuck in PROCESSING) is claimed, and its sections are replaced as a whole
@@ -13,8 +14,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
+from app.ai.gemini import AIRejected, AIUnavailable, GeminiClient
 from app.db.workspace_context import use_workspace
-from app.models.knowledge import DocumentChunk, KnowledgeSource
+from app.models.ai import AIUsageLog
+from app.models.knowledge import EMBEDDING_DIMENSIONS, DocumentChunk, KnowledgeSource
 from app.services.knowledge_text import UnreadableDocument, split_document
 from app.services.storage import ObjectNotFound, StorageError, SupabaseStorage
 
@@ -25,6 +28,12 @@ MISSING_FILE = "The stored file is missing. Delete this document and upload it a
 STORAGE_DOWN = "File storage couldn't be reached. Try again later."
 STORAGE_NOT_SET_UP = "File storage isn't set up on the server."
 UNEXPECTED = "Something went wrong while preparing this document. Try again."
+AI_NOT_SET_UP = "The AI service isn't set up on the server, so the document can't be made searchable."
+AI_DOWN = "The AI service is busy or unreachable. Try again later."
+WRONG_SIZE = (
+    f"The server's EMBEDDING_DIMENSIONS doesn't match the database ({EMBEDDING_DIMENSIONS}). "
+    "Fix the setting, then try again."
+)
 
 SessionFactory = Callable[[], Session]
 
@@ -46,8 +55,8 @@ def _locked(db: Session, workspace_id: UUID, source_id: UUID) -> KnowledgeSource
     )
 
 
-def _claim(sessions: SessionFactory, workspace_id: UUID, source_id: UUID) -> tuple[str, str] | None:
-    """Move the document to PROCESSING. Returns its file location, or None if there is nothing to do."""
+def _claim(sessions: SessionFactory, workspace_id: UUID, source_id: UUID) -> tuple[str, str, str] | None:
+    """Move the document to PROCESSING. Returns its file location, type, and title, or None if there is nothing to do."""
     with sessions() as db:
         use_workspace(db, workspace_id)
         source = db.scalar(
@@ -69,7 +78,7 @@ def _claim(sessions: SessionFactory, workspace_id: UUID, source_id: UUID) -> tup
         source.status, source.error_message = "PROCESSING", None
         source.processing_started_at = _now()
         source.attempts += 1
-        location = (source.storage_path, source.mime_type)
+        location = (source.storage_path, source.mime_type, source.title)
         db.commit()
         return location
 
@@ -105,13 +114,14 @@ def process_source(
     workspace_id: UUID,
     source_id: UUID,
     *,
+    embedder: GeminiClient | None,
     last_try: bool = True,
 ) -> str:
     """Returns READY, FAILED, or SKIPPED. Raises TryAgainLater for temporary problems unless last_try."""
     claimed = _claim(sessions, workspace_id, source_id)
     if claimed is None:
         return "SKIPPED"
-    storage_path, mime_type = claimed
+    storage_path, mime_type, title = claimed
 
     def failed(message: str) -> str:
         mark_failed(sessions, workspace_id, source_id, message)
@@ -119,6 +129,10 @@ def process_source(
 
     if storage is None:
         return failed(STORAGE_NOT_SET_UP)
+    if embedder is None:
+        return failed(AI_NOT_SET_UP)
+    if embedder.dimensions != EMBEDDING_DIMENSIONS:
+        return failed(WRONG_SIZE)
     try:
         data = storage.download(storage_path)
     except ObjectNotFound:
@@ -138,6 +152,16 @@ def process_source(
         logger.exception("Unexpected error preparing document %s", source_id)
         return failed(UNEXPECTED)
 
+    try:
+        vectors = embedder.embed_documents([section.content for section in sections], title=title)
+    except AIRejected as error:
+        return failed(str(error))
+    except AIUnavailable:
+        if last_try:
+            return failed(AI_DOWN)
+        _release(sessions, workspace_id, source_id)
+        raise TryAgainLater from None
+
     def save(db: Session, source: KnowledgeSource) -> None:
         db.execute(
             delete(DocumentChunk).where(
@@ -153,9 +177,18 @@ def process_source(
                 content=section.content,
                 char_count=len(section.content),
                 chunk_metadata=section.metadata,
+                embedding=vector,
+                embedding_model=embedder.embedding_model,
             )
-            for index, section in enumerate(sections)
+            for index, (section, vector) in enumerate(zip(sections, vectors, strict=True))
         )
+        db.add(AIUsageLog(
+            id=uuid4(),
+            workspace_id=workspace_id,
+            operation="EMBED_DOCUMENT",
+            model=embedder.embedding_model,
+            item_count=len(sections),
+        ))
         source.status, source.error_message = "READY", None
         source.chunk_count, source.processed_at = len(sections), _now()
 

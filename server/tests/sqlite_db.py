@@ -4,14 +4,25 @@ It covers query logic, not PostgreSQL behaviour such as Row Level Security,
 which is tested in tests/postgres.
 """
 
+import math
 from contextlib import contextmanager
 
 from sqlalchemy import CheckConstraint, create_engine, event, text
 from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
-from app.models import knowledge, support, workspace  # noqa: F401  (register every table)
+from app.models import ai, knowledge, support, workspace  # noqa: F401  (register every table)
 from app.models.profile import _auth_metadata
+
+
+def _cosine_distance(stored, query):
+    if stored is None or query is None:
+        return None
+    a = [float(v) for v in stored.strip("[]").split(",")]
+    b = [float(v) for v in query.strip("[]").split(",")]
+    dot = sum(x * y for x, y in zip(a, b))
+    norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return 1.0 - dot / norms if norms else None
 
 
 @contextmanager
@@ -52,6 +63,8 @@ def create_sqlite_engine():
             connection.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
         # Stands in for PostgreSQL's function used to scope a transaction to a workspace.
         connection.create_function("set_config", 3, lambda _name, value, _local: value)
+        # Stands in for pgvector's <=> operator (vectors are stored as text here).
+        connection.create_function("cosine_distance", 2, _cosine_distance, deterministic=True)
 
     with _sqlite_compatible_tables():
         _auth_metadata.create_all(engine)
