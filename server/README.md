@@ -36,6 +36,41 @@ python -m app.db.enable_pgvector
 
 The command enables the extension in the `extensions` schema and verifies its version. It does not create application tables, vector columns, or indexes; those wait until the embedding model and dimension are selected.
 
+## Private file storage
+
+Knowledge base files are kept in a private Supabase Storage bucket that only the server can use. Copy the **secret** key from Supabase Dashboard > Project Settings > API Keys into `SUPABASE_SECRET_KEY` in `server/.env` (never into the client, never into git), then run:
+
+```powershell
+python -m app.services.setup_storage
+```
+
+The command creates the `knowledge-sources` bucket (or resets an existing one) as private, limited to 5 MB, and accepting only PDF, plain text, and Markdown. It then uploads a throwaway file, downloads it, opens a signed link, confirms the file is not publicly readable, and deletes it. It is safe to run again.
+
+Files are stored at `{workspace_id}/{source_id}/{safe-file-name}`. The server builds that path from database IDs; nothing a user sends decides where a file goes. Browsers only ever receive signed download links that expire after 60 seconds.
+
+## Background document worker
+
+Uploaded documents are read and split into sections by a Celery worker, so uploads return at once. The queue is Redis: put your Upstash URL (it starts with `rediss://`) in `REDIS_URL` in `server/.env`. Without it, uploads are still stored, but each one is marked Failed with "Document processing isn't set up on the server yet."
+
+Start the worker in its own terminal, from the `server` folder with the virtual environment active, next to the API:
+
+```powershell
+celery -A app.workers.celery_app worker --pool=solo --loglevel=info --without-gossip --without-mingle --without-heartbeat
+```
+
+`--pool=solo` is required on Windows. The `--without-*` options stop worker-to-worker chatter, which only matters with several workers and uses up a hosted Redis request allowance. An idle worker still makes a few Redis requests a minute, so stop it when you are not using it if you are on a free plan.
+
+What the worker does with each document:
+
+- Claims it (Pending to Processing). A document that is already being prepared is skipped, so a job that runs twice does no harm.
+- Downloads the file from private Storage, reads its text (PDF page by page, with page numbers; Markdown with its headings), and splits it into sections of about 1,000 characters overlapping by 150.
+- Replaces all of the document's sections in one transaction and marks it Ready.
+- Marks it Failed, with a reason people can act on, when the file cannot be read: a scanned PDF with no text, a password-protected or damaged PDF, or text that is not UTF-8.
+- Retries temporary Storage or database problems three times (after 10, 20, and 40 seconds) before marking it Failed.
+- Stops after 5 minutes. A document left in Processing for 15 minutes (for example, after the worker was closed mid-job) is picked up again by the next job, and owners and admins can retry it.
+
+The worker never logs document text.
+
 ## Run the API
 
 ```powershell

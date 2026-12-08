@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # server/.env, wherever the API or Alembic is started from.
@@ -19,6 +20,11 @@ class Settings(BaseSettings):
     migration_database_url: str | None = None
     supabase_url: str | None = None
     supabase_publishable_key: str | None = None
+    # Server-only key for private Storage. Never sent to the browser or used to check logins.
+    supabase_secret_key: SecretStr | None = None
+    supabase_storage_bucket: str = "knowledge-sources"
+    # Celery's queue for background document processing (Upstash gives a rediss:// URL).
+    redis_url: SecretStr | None = None
     frontend_base_url: str = "http://localhost:5173"
     smtp_host: str | None = None
     smtp_port: int = 587
