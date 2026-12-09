@@ -209,7 +209,8 @@ def test_the_assistant_answers_from_this_workspace_only_under_row_level_security
         body = answered.json()
         sources = body["answer"]["sources"]
         assert body["answer"]["grounded"] is True
-        assert [s["excerpt"] for s in sources] == ["Refunds take five working days."]
+        # A heading on its own is joined to the text under it (see knowledge_text.py).
+        assert [s["excerpt"] for s in sources] == ["# Refunds\nRefunds take five working days."]
         assert 0.3 < sources[0]["similarity"] <= 1
         assert "thirty" not in gemini.generate_calls[-1][1]
 

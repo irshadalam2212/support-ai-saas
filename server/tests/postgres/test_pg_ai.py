@@ -336,6 +336,12 @@ def test_indexed_search_returns_the_same_sections_as_an_exact_search(pgvector, t
             use_workspace(db, a["workspace"])
             db.execute(text(f"SET LOCAL enable_seqscan = {'off' if force_index else 'on'}"))
             db.execute(text(f"SET LOCAL enable_indexscan = {'on' if force_index else 'off'}"))
+            if force_index:
+                # Without these the planner may read the workspace's rows through the ordinary
+                # index and sort them (it did on PostgreSQL 16), which never uses the HNSW index.
+                # Only the vector index can return rows already in distance order.
+                db.execute(text("SET LOCAL enable_sort = off"))
+                db.execute(text("SET LOCAL enable_bitmapscan = off"))
             found = search_sections(db, a["workspace"], _unit(1, 0), model="m", top_k=6, min_similarity=-1)
             plan = " | ".join(row[0] for row in db.execute(text(
                 "EXPLAIN SELECT id FROM public.document_chunks ORDER BY embedding OPERATOR(extensions.<=>) "
