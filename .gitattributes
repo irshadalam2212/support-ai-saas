@@ -1,0 +1,7 @@
+# Files that run on Linux must keep LF line endings, even when checked out on Windows.
+# A script with CRLF fails with "bash\r: command not found".
+*.sh text eol=lf
+Dockerfile text eol=lf
+Caddyfile text eol=lf
+.dockerignore text eol=lf
+docker-compose*.yml text eol=lf
