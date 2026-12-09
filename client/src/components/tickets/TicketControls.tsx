@@ -7,17 +7,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { WorkspaceSummary } from "@/lib/fastapi.api";
 import { getMemberName } from "@/lib/format";
 import { canManageWorkspace } from "@/lib/roles";
-import { PRIORITY_LABELS, STATUS_LABELS } from "@/lib/ticketLabels";
+import { CATEGORY_LABELS, PRIORITY_LABELS, STATUS_LABELS } from "@/lib/ticketLabels";
 import {
   listAssignees,
+  TICKET_CATEGORIES,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   updateTicket,
+  type TicketCategory,
   type TicketChanges,
   type TicketDetail,
 } from "@/lib/tickets.api";
 
 const UNASSIGNED = "unassigned";
+const NO_CATEGORY = "none";
 
 type Option = { value: string; label: string; disabled?: boolean };
 
@@ -106,6 +109,17 @@ export default function TicketControls({ workspace, ticket }: { workspace: Works
         value={ticket.priority}
         options={[...TICKET_PRIORITIES].reverse().map((value) => ({ value, label: PRIORITY_LABELS[value] }))}
         onChange={(value) => changeMutation.mutate({ priority: value as TicketDetail["priority"] })}
+        disabled={changeMutation.isPending}
+      />
+      <Field
+        id="ticket-category"
+        label="Category"
+        value={ticket.category ?? NO_CATEGORY}
+        options={[
+          { value: NO_CATEGORY, label: "Not set" },
+          ...TICKET_CATEGORIES.map((value) => ({ value, label: CATEGORY_LABELS[value] })),
+        ]}
+        onChange={(value) => changeMutation.mutate({ category: value === NO_CATEGORY ? null : (value as TicketCategory) })}
         disabled={changeMutation.isPending}
       />
       <Field

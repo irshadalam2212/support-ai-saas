@@ -2,11 +2,35 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.ai import MAX_QUESTION_CHARS, MAX_SEARCH_SOURCES
 
 ReplyOutcome = Literal["ANSWERED", "CLARIFY", "NOT_FOUND", "UNVERIFIED", "TICKET_STATUS", "HANDOVER", "CHAT"]
+
+
+FeedbackRating = Literal["UP", "DOWN"]
+FeedbackReason = Literal["INCORRECT", "INCOMPLETE", "NOT_RELEVANT", "OTHER"]
+
+
+class FeedbackRequest(BaseModel):
+    """A thumbs up or down. A reason can be given only with a thumbs down."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rating: FeedbackRating
+    reason: FeedbackReason | None = None
+
+    @model_validator(mode="after")
+    def reason_only_with_thumbs_down(self):
+        if self.reason is not None and self.rating != "DOWN":
+            raise ValueError("A reason can only be given with a thumbs down")
+        return self
+
+
+class FeedbackResponse(BaseModel):
+    rating: FeedbackRating
+    reason: FeedbackReason | None
 
 
 class AskRequest(BaseModel):
@@ -53,6 +77,8 @@ class AssistantMessage(BaseModel):
     outcome: ReplyOutcome | None = None
     created_at: datetime
     sources: list[AnswerSource]
+    # The signed-in person's own rating of this answer, when they gave one.
+    feedback: FeedbackResponse | None = None
 
 
 class AskResponse(BaseModel):

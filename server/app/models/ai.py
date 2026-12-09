@@ -33,9 +33,14 @@ MESSAGE_ROLES = ("USER", "ASSISTANT")
 AUDIENCES = ("STAFF", "CUSTOMER")
 # EMBED_QUERY is one per question (the limits count it); EMBED_REWRITE is the extra
 # search after the agent rewrites a question.
+# TOOL_REQUEST is the one row per ticket-tool request (summary, suggested reply,
+# classification) that the tool limits count; the other new ones are its model calls.
 USAGE_OPERATIONS = (
     "EMBED_DOCUMENT", "EMBED_QUERY", "GENERATE_ANSWER", "UNDERSTAND", "REWRITE", "EMBED_REWRITE", "VERIFY",
+    "TOOL_REQUEST", "SUMMARIZE", "SUGGEST_REPLY", "CLASSIFY", "EMBED_TOOL",
 )
+FEEDBACK_RATINGS = ("UP", "DOWN")
+FEEDBACK_REASONS = ("INCORRECT", "INCOMPLETE", "NOT_RELEVANT", "OTHER")
 # What kind of reply an answer is (set by the agent; older answers have none).
 #   ANSWERED       an answer checked against its sources
 #   CLARIFY        a question back, because the request was unclear
@@ -209,3 +214,38 @@ class AIUsageLog(Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _created_at()
+
+
+class AIFeedback(Base):
+    """A person's rating of one answer. One per person per answer; they can change or remove it."""
+
+    __tablename__ = "ai_feedback"
+    __table_args__ = (
+        CheckConstraint(_one_of("rating", FEEDBACK_RATINGS), name="ck_ai_feedback_rating"),
+        CheckConstraint(_one_of("audience", AUDIENCES), name="ck_ai_feedback_audience"),
+        CheckConstraint(
+            f"reason IS NULL OR (rating = 'DOWN' AND {_one_of('reason', FEEDBACK_REASONS)})", name="ck_ai_feedback_reason"
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "message_id"],
+            ["public.ai_messages.workspace_id", "public.ai_messages.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("workspace_id", "message_id", "user_id", name="uq_ai_feedback_message_user"),
+        Index("ix_ai_feedback_workspace_created", "workspace_id", "created_at"),
+        {"schema": "public"},
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("public.workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID | None] = _profile_column()
+    audience: Mapped[str] = mapped_column(String(10), nullable=False)
+    rating: Mapped[str] = mapped_column(String(4), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )

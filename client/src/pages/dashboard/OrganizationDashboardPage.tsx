@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Bot,
   Building2,
-  ChartNoAxesCombined,
   ChevronRight,
   Inbox,
   Plus,
@@ -26,8 +24,6 @@ import { cn } from "@/lib/utils";
 
 const upcoming = [
   { icon: Inbox, label: "Customer chat", detail: "A public page where customers ask questions" },
-  { icon: Bot, label: "AI assistant", detail: "Suggested answers with sources" },
-  { icon: ChartNoAxesCombined, label: "Analytics", detail: "Ticket volume and response times" },
 ];
 
 type SummaryCardProps = {

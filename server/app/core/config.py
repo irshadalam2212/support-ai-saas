@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     # Questions all customers of a workspace can ask together in any 24 hours. Kept
     # apart from ai_daily_question_limit, so customers cannot use up the team's questions.
     ai_customer_workspace_daily_limit: int = 500
+    # Ticket summaries, suggested replies and classification, per workspace in any 24 hours.
+    ai_tools_daily_limit: int = 200
     # Optional cheaper model for the agent's short steps (understanding, checking).
     gemini_fast_model: str | None = None
     frontend_base_url: str = "http://localhost:5173"

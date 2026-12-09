@@ -18,6 +18,7 @@ import re
 
 from app.ai.agent_prompts import REWRITE_SYSTEM, VERIFY_SYSTEM
 from app.ai.gemini import Generation
+from app.ai.ticket_prompts import CLASSIFY_SYSTEM, REPLY_SYSTEM, SUMMARY_SYSTEM
 from app.models.knowledge import EMBEDDING_DIMENSIONS
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -49,6 +50,12 @@ def step_of(system: str) -> str:
         return "rewrite"
     if system == VERIFY_SYSTEM:
         return "verify"
+    if system == SUMMARY_SYSTEM:
+        return "summarize"
+    if system == REPLY_SYSTEM:
+        return "suggest"
+    if system == CLASSIFY_SYSTEM:
+        return "classify"
     return "answer"
 
 
@@ -77,6 +84,10 @@ class FakeGemini:
         self.understand: list[dict | str] = []
         self.rewrites: list[dict | str] = []
         self.verdicts: list[dict | str] = []
+        # The ticket tools' scripted replies, used the same way.
+        self.summaries: list[str] = []
+        self.suggestions: list[dict | str] = []
+        self.classifications: list[dict | str] = []
 
     def embed_documents(self, texts, title):
         self.document_calls.append((list(texts), title))
@@ -105,6 +116,14 @@ class FakeGemini:
         if step == "rewrite":
             match = _QUESTION.search(prompt)
             return scripted(self.rewrites) or json.dumps({"search_query": match.group(1) if match else ""})
+        if step == "summarize":
+            return scripted(self.summaries) or "The customer asks about a refund. Nothing has been promised yet."
+        if step == "suggest":
+            return scripted(self.suggestions) or json.dumps(
+                {"draft": "Thanks for getting in touch. Refunds take five working days.", "sources_used": [1]}
+            )
+        if step == "classify":
+            return scripted(self.classifications) or json.dumps({"priority": "MEDIUM", "category": "BILLING"})
         if step == "verify":
             return scripted(self.verdicts) or json.dumps({"supported": True, "unsupported_count": 0})
         return scripted(self.answers) or self.answer

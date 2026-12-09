@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 
-import { REPLY_OUTCOMES } from "@/lib/assistant.api";
+import { feedbackSchema, REPLY_OUTCOMES } from "@/lib/assistant.api";
 import { apiRequest } from "@/lib/fastapi.api";
 
 /** Same limit as the server: a ticket message. */
@@ -27,6 +27,7 @@ const messageSchema = z.object({
   outcome: z.enum(REPLY_OUTCOMES).nullable(),
   created_at: timestamp,
   sources: z.array(sourceSchema),
+  feedback: feedbackSchema.nullable().default(null),
 });
 
 const askResponseSchema = z.object({

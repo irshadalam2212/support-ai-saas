@@ -26,6 +26,17 @@ export type ReplyOutcome = (typeof REPLY_OUTCOMES)[number];
 
 const timestamp = z.string().datetime({ offset: true });
 
+/** Why an answer got a thumbs down (server/app/models/ai.py FEEDBACK_REASONS). */
+export const FEEDBACK_REASONS = ["INCORRECT", "INCOMPLETE", "NOT_RELEVANT", "OTHER"] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** The signed-in person's own rating of an answer. */
+export const feedbackSchema = z.object({
+  rating: z.enum(["UP", "DOWN"]),
+  reason: z.enum(FEEDBACK_REASONS).nullable(),
+});
+export type Feedback = z.infer<typeof feedbackSchema>;
+
 const sourceSchema = z.object({
   rank: z.number().int().positive(),
   cited: z.boolean(),
@@ -45,6 +56,7 @@ const messageSchema = z.object({
   outcome: z.enum(REPLY_OUTCOMES).nullable().default(null),
   created_at: timestamp,
   sources: z.array(sourceSchema),
+  feedback: feedbackSchema.nullable().default(null),
 });
 
 const askResponseSchema = z.object({
@@ -131,4 +143,31 @@ export function plainAnswer(text: string) {
     .replace(/\*\*([^*\n]+)\*\*/g, "$1")
     .replace(/[ \t]+([.,;:!?])/g, "$1")
     .trim();
+}
+
+/** Rates an answer in the staff assistant or on Get help, replacing any earlier rating of the person's own. */
+export async function rateAnswer(
+  accessToken: string,
+  area: "assistant" | "help",
+  workspaceId: string,
+  messageId: string,
+  feedback: Feedback,
+): Promise<Feedback> {
+  const path = `/workspaces/${encodeURIComponent(workspaceId)}/${area}/messages/${encodeURIComponent(messageId)}/feedback`;
+  const parsed = feedbackSchema.safeParse(await apiRequest(path, accessToken, "PUT", feedback));
+  if (!parsed.success) throw new Error("SupportAI returned an unexpected reply.");
+  return parsed.data;
+}
+
+export async function takeBackRating(
+  accessToken: string,
+  area: "assistant" | "help",
+  workspaceId: string,
+  messageId: string,
+): Promise<void> {
+  await apiRequest(
+    `/workspaces/${encodeURIComponent(workspaceId)}/${area}/messages/${encodeURIComponent(messageId)}/feedback`,
+    accessToken,
+    "DELETE",
+  );
 }

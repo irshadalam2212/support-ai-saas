@@ -28,7 +28,8 @@ TICKET_STATUSES = ("OPEN", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "RESOLVED", "C
 TICKET_PRIORITIES = ("LOW", "MEDIUM", "HIGH", "URGENT")
 MESSAGE_SENDER_TYPES = ("AGENT", "CUSTOMER", "SYSTEM")
 MESSAGE_VISIBILITIES = ("PUBLIC", "INTERNAL")
-TICKET_EVENT_TYPES = ("CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED")
+TICKET_CATEGORIES = ("BILLING", "TECHNICAL", "ACCOUNT", "ORDER", "FEEDBACK", "OTHER")
+TICKET_EVENT_TYPES = ("CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED", "CATEGORY_CHANGED")
 
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:
@@ -90,6 +91,7 @@ class Ticket(Base):
         CheckConstraint("length(btrim(subject)) > 0", name="ck_tickets_subject_nonempty"),
         CheckConstraint(_one_of("status", TICKET_STATUSES), name="ck_tickets_status"),
         CheckConstraint(_one_of("priority", TICKET_PRIORITIES), name="ck_tickets_priority"),
+        CheckConstraint(f"category IS NULL OR {_one_of('category', TICKET_CATEGORIES)}", name="ck_tickets_category"),
         ForeignKeyConstraint(
             ["workspace_id", "customer_id"], ["public.customers.workspace_id", "public.customers.id"]
         ),
@@ -124,6 +126,16 @@ class Ticket(Base):
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the ticket is about, chosen by staff (migration 0012).
+    category: Mapped[str | None] = mapped_column(String(20))
+    # The saved AI summary, and the time of the last message it covers. Staff only.
+    ai_summary: Mapped[str | None] = mapped_column(Text)
+    ai_summary_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ai_summary_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What the AI last suggested. Changes nothing until staff accept it. Staff only.
+    ai_suggested_priority: Mapped[str | None] = mapped_column(String(10))
+    ai_suggested_category: Mapped[str | None] = mapped_column(String(20))
+    ai_suggested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TicketMessage(Base):

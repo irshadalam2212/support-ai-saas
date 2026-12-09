@@ -15,9 +15,11 @@ from app.ai.rag_chain import AssistantError, RagSettings, answer_question
 from app.api.deps import WorkspaceAccess, require_workspace_scope
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.ai import AIMessage, AIMessageSource
+from app.models.ai import AIFeedback, AIMessage, AIMessageSource
 from app.schemas.assistant import (
     AnswerSource,
+    FeedbackRequest,
+    FeedbackResponse,
     AskRequest,
     AskResponse,
     AssistantMessage,
@@ -25,6 +27,7 @@ from app.schemas.assistant import (
     ConversationListResponse,
     ConversationSummary,
 )
+from app.services.feedback import feedback_by_message, remove_feedback, save_feedback
 from app.services.conversations import (
     delete_own_conversation,
     messages_with_sources,
@@ -47,7 +50,7 @@ def get_rag_settings() -> RagSettings:
     )
 
 
-def _message(message: AIMessage, sources: list[AIMessageSource]) -> AssistantMessage:
+def _message(message: AIMessage, sources: list[AIMessageSource], feedback: AIFeedback | None = None) -> AssistantMessage:
     return AssistantMessage(
         id=message.id,
         role=message.role,
@@ -55,6 +58,7 @@ def _message(message: AIMessage, sources: list[AIMessageSource]) -> AssistantMes
         grounded=message.grounded,
         outcome=message.outcome,
         created_at=message.created_at,
+        feedback=FeedbackResponse(rating=feedback.rating, reason=feedback.reason) if feedback else None,
         sources=[
             AnswerSource(
                 rank=s.rank, cited=s.cited, similarity=round(s.similarity, 4), document_title=s.document_title,
@@ -112,12 +116,13 @@ def get_conversation(
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
     messages, by_message = messages_with_sources(db, access.workspace.id, conversation.id)
+    ratings = feedback_by_message(db, access.workspace.id, access.membership.user_id, [m.id for m in messages])
     return ConversationDetail(
         id=conversation.id,
         title=conversation.title,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
-        messages=[_message(m, by_message.get(m.id, [])) for m in messages],
+        messages=[_message(m, by_message.get(m.id, []), ratings.get(m.id)) for m in messages],
     )
 
 
@@ -133,3 +138,34 @@ def delete_conversation(
 ) -> None:
     if not delete_own_conversation(db, access.workspace.id, access.membership.user_id, conversation_id, "STAFF"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+
+@router.put(
+    "/messages/{message_id}/feedback",
+    response_model=FeedbackResponse,
+    summary="Rate one of your answers (replaces an earlier rating)",
+)
+def rate_answer(
+    message_id: UUID,
+    payload: FeedbackRequest,
+    access: WorkspaceAccess = Depends(staff_access),
+    db: Session = Depends(get_db),
+) -> FeedbackResponse:
+    row = save_feedback(
+        db, access.workspace.id, access.membership.user_id, "STAFF", message_id, payload.rating, payload.reason
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found")
+    return FeedbackResponse(rating=row.rating, reason=row.reason)
+
+
+@router.delete(
+    "/messages/{message_id}/feedback", status_code=status.HTTP_204_NO_CONTENT, summary="Take back your rating",
+)
+def take_back_rating(
+    message_id: UUID,
+    access: WorkspaceAccess = Depends(staff_access),
+    db: Session = Depends(get_db),
+) -> None:
+    if not remove_feedback(db, access.workspace.id, access.membership.user_id, "STAFF", message_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found")

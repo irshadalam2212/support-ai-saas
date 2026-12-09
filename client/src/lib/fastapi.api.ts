@@ -81,7 +81,7 @@ export async function apiRequest(
   path: string,
   /** Null only for endpoints that are public. */
   accessToken: string | null,
-  method: "GET" | "POST" | "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   body?: unknown,
 ) {
   let response: Response;

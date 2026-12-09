@@ -1,4 +1,4 @@
-import type { TicketPriority, TicketStatus } from "@/lib/tickets.api";
+import type { TicketCategory, TicketPriority, TicketStatus } from "@/lib/tickets.api";
 
 export const STATUS_LABELS: Record<TicketStatus, string> = {
   OPEN: "Open",
@@ -13,4 +13,13 @@ export const PRIORITY_LABELS: Record<TicketPriority, string> = {
   MEDIUM: "Medium",
   HIGH: "High",
   URGENT: "Urgent",
+};
+
+export const CATEGORY_LABELS: Record<TicketCategory, string> = {
+  BILLING: "Billing",
+  TECHNICAL: "Technical",
+  ACCOUNT: "Account",
+  ORDER: "Order",
+  FEEDBACK: "Feedback",
+  OTHER: "Other",
 };

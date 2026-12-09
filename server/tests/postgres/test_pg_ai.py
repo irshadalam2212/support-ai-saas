@@ -13,7 +13,7 @@ from app.db.vector import cosine_distance, query_vector
 from app.db.workspace_context import use_workspace
 from app.models.knowledge import EMBEDDING_DIMENSIONS, DocumentChunk
 
-TABLES = ("ai_conversations", "ai_messages", "ai_message_sources", "ai_usage_logs")
+TABLES = ("ai_conversations", "ai_messages", "ai_message_sources", "ai_usage_logs", "ai_feedback")
 
 
 def _insert(connection, table: str, **values) -> None:
@@ -53,6 +53,7 @@ def _tenant(database, connection, label: str) -> dict:
         id=uuid4(), workspace_id=ids["workspace"], message_id=ids["answer"], chunk_id=ids["chunk"], source_id=ids["source"],
         rank=1, similarity=0.82, cited=True, document_title="Refunds", excerpt="Refunds take five days.",
     )
+    _insert(connection, "ai_feedback", id=uuid4(), workspace_id=ids["workspace"], message_id=ids["answer"], user_id=ids["owner"], audience="STAFF", rating="UP")
     _insert(connection, "ai_usage_logs", id=uuid4(), workspace_id=ids["workspace"], user_id=ids["owner"], operation="GENERATE_ANSWER", model="flash", input_tokens=100, output_tokens=5)
     return ids
 
@@ -465,3 +466,104 @@ def test_customer_and_team_questions_are_counted_apart(tenants, api_engine):
     assert reserve("CUSTOMER", 1) == 200
     assert reserve("CUSTOMER", 1) == 429
     assert reserve("STAFF", 2) == 200
+
+
+# Feedback, summaries, suggestions and categories (migration 0012)
+
+
+def test_a_person_can_change_or_take_back_a_rating_but_nothing_else_in_it(api_engine, tenants):
+    a = tenants[0]
+    with api_engine.begin() as connection:
+        _scope(connection, a)
+        connection.execute(text("UPDATE public.ai_feedback SET rating = 'DOWN', reason = 'INCORRECT', updated_at = now()"))
+    for statement in (
+        "UPDATE public.ai_feedback SET message_id = gen_random_uuid()",
+        "UPDATE public.ai_feedback SET user_id = NULL",
+        "UPDATE public.ai_feedback SET audience = 'CUSTOMER'",
+    ):
+        with api_engine.connect() as connection:
+            _scope(connection, a)
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                connection.execute(text(statement))
+    with api_engine.begin() as connection:
+        _scope(connection, a)
+        assert connection.execute(text("DELETE FROM public.ai_feedback")).rowcount == 1
+
+
+def test_feedback_is_one_per_person_per_answer_with_a_fixed_reason_list(database, tenants):
+    a, _ = tenants
+    row = dict(workspace_id=a["workspace"], message_id=a["answer"], user_id=a["owner"], audience="STAFF")
+    _refused(database, "ai_feedback", "uq_ai_feedback_message_user", id=uuid4(), rating="UP", **row)
+    other = {**row, "user_id": None}
+    _refused(database, "ai_feedback", "ck_ai_feedback_rating", id=uuid4(), rating="MEH", **other)
+    _refused(database, "ai_feedback", "ck_ai_feedback_reason", id=uuid4(), rating="UP", reason="OTHER", **other)
+    _refused(database, "ai_feedback", "ck_ai_feedback_reason", id=uuid4(), rating="DOWN", reason="because", **other)
+    _refused(database, "ai_feedback", "ck_ai_feedback_audience", id=uuid4(), rating="UP", **{**other, "audience": "PUBLIC"})
+
+
+def test_feedback_cannot_point_at_another_workspaces_answer_and_goes_with_it(database, tenants, api_engine):
+    a, b = tenants
+    with api_engine.connect() as connection:
+        _scope(connection, a)
+        with pytest.raises(IntegrityError, match="ai_feedback_workspace_id_message_id_fkey"):
+            _insert(connection, "ai_feedback", id=uuid4(), workspace_id=a["workspace"], message_id=b["answer"], user_id=None, audience="STAFF", rating="UP")
+    with database.owner.begin() as connection:
+        connection.execute(text("DELETE FROM public.ai_conversations WHERE id = :id"), {"id": a["conversation"]})
+        assert _count(connection, "ai_feedback") >= 1  # the other workspace's rating stays
+        assert connection.execute(text("SELECT count(*) FROM public.ai_feedback WHERE workspace_id = :w"), {"w": a["workspace"]}).scalar() == 0
+
+
+def test_tickets_take_known_categories_and_whole_summaries_and_suggestions(database, tenants):
+    a, _ = tenants
+    update = "UPDATE public.tickets SET {} WHERE id = :id"
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="ck_tickets_category"):
+            connection.execute(text(update.format("category = 'MAGIC'")), {"id": a["ticket"]})
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="ck_tickets_ai_summary"):
+            connection.execute(text(update.format("ai_summary = 'text'")), {"id": a["ticket"]})
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="ck_tickets_ai_suggestion"):
+            connection.execute(text(update.format("ai_suggested_priority = 'HIGH', ai_suggested_at = now()")), {"id": a["ticket"]})
+    with database.owner.connect() as connection:
+        with pytest.raises(IntegrityError, match="ck_tickets_ai_suggestion"):
+            connection.execute(
+                text(update.format("ai_suggested_priority = 'SOON', ai_suggested_category = 'OTHER', ai_suggested_at = now()")),
+                {"id": a["ticket"]},
+            )
+    with database.owner.begin() as connection:
+        connection.execute(text(update.format(
+            "category = 'BILLING', ai_summary = 's', ai_summary_at = now(), ai_summary_through = now(), "
+            "ai_suggested_priority = 'HIGH', ai_suggested_category = 'OTHER', ai_suggested_at = now()"
+        )), {"id": a["ticket"]})
+
+
+def test_the_tools_usage_operations_and_category_events_are_accepted(database, tenants):
+    a, _ = tenants
+    with database.owner.begin() as connection:
+        for operation in ("TOOL_REQUEST", "SUMMARIZE", "SUGGEST_REPLY", "CLASSIFY", "EMBED_TOOL"):
+            _insert(connection, "ai_usage_logs", id=uuid4(), workspace_id=a["workspace"], operation=operation, model="m", audience="STAFF")
+        _insert(connection, "ticket_events", id=uuid4(), workspace_id=a["workspace"], ticket_id=a["ticket"], event_type="CATEGORY_CHANGED", new_value="BILLING")
+    _refused(
+        database, "ticket_events", "ck_ticket_events_type",
+        id=uuid4(), workspace_id=a["workspace"], ticket_id=a["ticket"], event_type="SOMETHING_ELSE",
+    )
+
+
+def test_analytics_run_on_postgres_inside_one_workspace(tenants, api_engine):
+    from app.services.analytics import build_analytics
+
+    a, b = tenants
+    with Session(api_engine, autoflush=False) as db:
+        use_workspace(db, a["workspace"])
+        report = build_analytics(db, a["workspace"], 30, include_ai=True)
+    assert report.tickets.created == 1 and report.tickets.open_now == 1 and report.tickets.by_status["OPEN"] == 1
+    assert len(report.tickets.daily) == 30 and sum(d.created for d in report.tickets.daily) == 1
+    assert report.ai is not None and report.ai.model_calls == 1 and report.ai.input_tokens == 100
+    assert [(f.audience, f.rating, f.count) for f in report.ai.feedback] == [("STAFF", "UP", 1)]
+    assert [(o.audience, o.outcome) for o in report.ai.outcomes] == []  # the fixture's answer has no outcome
+    assert report.agents == []
+    # The other workspace's rows never leak in.
+    with Session(api_engine, autoflush=False) as db:
+        use_workspace(db, b["workspace"])
+        assert build_analytics(db, b["workspace"], 7, include_ai=False).ai is None

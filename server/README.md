@@ -203,11 +203,15 @@ All paths start with `/api/v1/workspaces/{workspace_id}`. Staff (owners, admins,
 | `GET /tickets` | Everyone | `q` matches subject, customer name or email, or the number (`42` or `#42`). Filters: `status` and `priority` (repeatable), `assignee` (`me`, `unassigned`, or a user ID), `customer_id`. `sort`: `-updated_at` (default), `-created_at`, `created_at`, `priority`. `page`, `page_size` (up to 100) |
 | `POST /tickets` | Everyone | Staff send `customer_id`, `subject`, optional `priority`. Customers send `subject` and `message` only |
 | `GET /tickets/{number}` | Everyone | One ticket with full customer details |
-| `PATCH /tickets/{number}` | Staff | `status`, `priority`, `assignee_id` (null to unassign) |
+| `PATCH /tickets/{number}` | Staff | `status`, `priority`, `category` (null to clear), `assignee_id` (null to unassign) |
 | `GET /tickets/{number}/messages` | Everyone | Customers never receive internal notes |
 | `POST /tickets/{number}/messages` | Everyone | Staff must send `visibility` (`PUBLIC` or `INTERNAL`); customers' messages are always public |
-| `GET /tickets/{number}/events` | Staff | History of creation and of status, priority, and assignee changes |
+| `GET /tickets/{number}/events` | Staff | History of creation and of status, priority, category, and assignee changes |
 | `GET /assignees` | Staff | Owners, admins, and agents a ticket can be assigned to |
+| `GET`/`POST /tickets/{number}/ai/summary` | Staff | The saved AI summary, and writing or refreshing it |
+| `POST /tickets/{number}/ai/reply-suggestion` | Staff | A draft reply for the customer's latest message |
+| `GET`/`POST /tickets/{number}/ai/classification` | Staff | The last suggested priority and category, and asking for a new one |
+| `GET /analytics?days=7\|30\|90` | Staff | Ticket and AI numbers; the `ai` part only for owners and admins |
 
 Rules enforced by the API:
 
@@ -218,6 +222,24 @@ Rules enforced by the API:
 - Customers see staff names but not their email addresses.
 
 Ticket numbers start at 1 in each workspace. They come from a counter on the workspace row, which is locked while a ticket is created, so simultaneous requests never get the same number.
+
+### AI help on tickets (staff only)
+
+All of this is for the support team. It reads internal notes, so customers never get any of it, and none of it changes a ticket or sends anything.
+
+- **Summary.** `POST` writes a short summary of the whole conversation, notes included, and saves it on the ticket. `GET` returns it with `stale: true` when messages were added after it was written.
+- **Suggested reply.** The customer's latest message is searched against **every** Ready document (staff-only ones too, because only staff see the draft). The model returns a draft and the numbers of the documents it used. The draft is not saved or sent; `grounded` is false when no document backs it, and the page says to check its facts. Internal notes are given for context with an instruction never to quote them.
+- **Priority and category.** The model picks one of four priorities and one of six categories (billing, technical, account, order, feedback, other). The suggestion is saved on the ticket but changes nothing: staff apply it with the normal `PATCH`. While a ticket is unassigned the response also names the team member with the fewest open tickets. That is counting, not AI, and agents can only assign themselves.
+- **Untrusted text.** Subjects and messages are wrapped in `<ticket>` tags they cannot close (look-alike and invisible characters are normalised), and the model is told they are data. A long thread is cut to its newest 30 messages, each to 1,500 characters and 20,000 in all.
+- **Limits.** Each request is counted before Gemini is called, in one step under a lock for the workspace: `AI_TOOLS_DAILY_LIMIT` (default 200) per workspace in 24 hours, and 10 a minute per person. Going over returns `429`. These are separate from assistant questions. Usage rows are `TOOL_REQUEST` (the counted request), `SUMMARIZE`, `SUGGEST_REPLY`, `CLASSIFY` and `EMBED_TOOL`. Gemini failures return a plain `503` and the attempt still counts.
+
+### Answer feedback
+
+`PUT /assistant/messages/{id}/feedback` (staff) and `PUT /help/messages/{id}/feedback` (customers) take `{"rating": "UP"|"DOWN", "reason": optional}` where the reason is one of `INCORRECT`, `INCOMPLETE`, `NOT_RELEVANT`, `OTHER` and only goes with a thumbs down. `DELETE` on the same path takes the rating back. A person can rate only answers in their own conversations, started where they are now, once each (a new rating replaces the old one). No free text is stored. Conversation responses include the person's own rating.
+
+### Analytics
+
+`GET /analytics?days=7|30|90` (default 30) returns, for the last whole UTC days: tickets opened and resolved, open now, counts by status, priority and category, average first public reply and resolution time, a per-day series, and each team member's open and resolved tickets. Owners and admins also get the `ai` part: questions per day for the team and for customers, how replies ended, answer ratings, handovers, ticket-tool use and token totals. Agents get `ai: null`. Averages read at most 20,000 tickets of the period, newest first.
 
 ## Database migrations
 
@@ -231,6 +253,7 @@ Alembic uses the SQLAlchemy models and the same psycopg/TLS URL handling. The mi
 - `0004_restricted_roles` removes direct browser writes, protects `alembic_version`, and creates the `supportai_app` role for the API.
 - `0005_customers_and_tickets` (PostgreSQL 15 or newer) adds `public.customers`, `public.tickets`, `public.ticket_messages`, and `public.ticket_events`, plus a per-workspace ticket counter. The customer and ticket endpoints use them.
 - `0011_ai_agent` adds document visibility (every existing document becomes staff only), each answer's outcome and steps, the link from a customer's conversation to the ticket it became (cleared if the ticket is deleted), who each conversation and usage row was for (existing conversations become STAFF), and the agent's usage operations.
+- `0012_ai_tools_feedback` adds the `ai_feedback` table (row level security; the API may change only the rating and reason, and delete), ticket categories, the saved summary and last suggestion on tickets, `CATEGORY_CHANGED` history events, and usage operations for the ticket tools.
 
 The support tables are workspace-owned. Their foreign keys include `workspace_id`, so a row cannot refer to another workspace's customer, member, or ticket. Browser roles have no access at all. Row Level Security limits the `supportai_app` role to the workspace chosen with `app.db.workspace_context.use_workspace`, which must be called only after checking membership; with no workspace chosen it sees no rows. The API role cannot delete tickets, messages, or history, or edit messages and history. A connection as the table owner is not limited by these policies.
 

@@ -25,8 +25,9 @@ from app.api.v1.endpoints.assistant import get_rag_settings
 from app.api.v1.endpoints.tickets import open_ticket
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.ai import AIConversation, AIMessage, AIMessageSource
+from app.models.ai import AIConversation, AIFeedback, AIMessage, AIMessageSource
 from app.models.support import Ticket, TicketMessage
+from app.schemas.assistant import FeedbackRequest, FeedbackResponse
 from app.schemas.help import (
     HandoverRequest,
     HandoverResponse,
@@ -46,6 +47,7 @@ from app.services.conversations import (
     recent_conversations,
     ticket_numbers,
 )
+from app.services.feedback import feedback_by_message, remove_feedback, save_feedback
 from app.services.tickets import get_viewer
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/help", tags=["help"])
@@ -107,13 +109,14 @@ def ticket_status_reply(db: Session, workspace_id: UUID, customer_id: UUID | Non
         db.rollback()
 
 
-def _message(message: AIMessage, sources: list[AIMessageSource]) -> HelpMessage:
+def _message(message: AIMessage, sources: list[AIMessageSource], feedback: AIFeedback | None = None) -> HelpMessage:
     return HelpMessage(
         id=message.id,
         role=message.role,
         content=message.content,
         outcome=message.outcome,
         created_at=message.created_at,
+        feedback=FeedbackResponse(rating=feedback.rating, reason=feedback.reason) if feedback else None,
         sources=[
             HelpSource(rank=s.rank, document_title=s.document_title, location=s.location or {})
             for s in sorted(sources, key=lambda s: s.rank)
@@ -193,13 +196,14 @@ def get_conversation(
     conversation = _own(db, access, conversation_id)
     messages, by_message = messages_with_sources(db, access.workspace.id, conversation.id)
     ticket_number = ticket_numbers(db, access.workspace.id, [conversation]).get(conversation.ticket_id)
+    ratings = feedback_by_message(db, access.workspace.id, access.membership.user_id, [m.id for m in messages])
     return HelpConversationDetail(
         id=conversation.id,
         title=conversation.title,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
         ticket_number=ticket_number,
-        messages=[_message(m, by_message.get(m.id, [])) for m in messages],
+        messages=[_message(m, by_message.get(m.id, []), ratings.get(m.id)) for m in messages],
         handover_offered=_offers_handover(messages, ticket_number),
     )
 
@@ -216,6 +220,37 @@ def delete_conversation(
 ) -> None:
     if not delete_own_conversation(db, access.workspace.id, access.membership.user_id, conversation_id, "CUSTOMER"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+
+@router.put(
+    "/messages/{message_id}/feedback",
+    response_model=FeedbackResponse,
+    summary="Rate one of the answers you were given (replaces an earlier rating)",
+)
+def rate_answer(
+    message_id: UUID,
+    payload: FeedbackRequest,
+    access: WorkspaceAccess = Depends(customer_access),
+    db: Session = Depends(get_db),
+) -> FeedbackResponse:
+    row = save_feedback(
+        db, access.workspace.id, access.membership.user_id, "CUSTOMER", message_id, payload.rating, payload.reason
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found")
+    return FeedbackResponse(rating=row.rating, reason=row.reason)
+
+
+@router.delete(
+    "/messages/{message_id}/feedback", status_code=status.HTTP_204_NO_CONTENT, summary="Take back your rating",
+)
+def take_back_rating(
+    message_id: UUID,
+    access: WorkspaceAccess = Depends(customer_access),
+    db: Session = Depends(get_db),
+) -> None:
+    if not remove_feedback(db, access.workspace.id, access.membership.user_id, "CUSTOMER", message_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer not found")
 
 
 TRANSCRIPT_HEADING = "Conversation with the AI assistant before this ticket was opened:"

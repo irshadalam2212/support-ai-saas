@@ -15,6 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import AnswerFeedback from "@/components/assistant/AnswerFeedback";
 import AnswerText from "@/components/assistant/AnswerText";
 import ConversationList from "@/components/assistant/ConversationList";
 import { useAuth } from "@/components/auth/AuthContext";
@@ -30,7 +31,7 @@ import { Card } from "@/components/ui/card";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
-import { describeLocation, MAX_QUESTION_CHARS } from "@/lib/assistant.api";
+import { describeLocation, MAX_QUESTION_CHARS, type Feedback } from "@/lib/assistant.api";
 import type { WorkspaceSummary } from "@/lib/fastapi.api";
 import {
   askHelp,
@@ -45,7 +46,15 @@ import { cn } from "@/lib/utils";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function Reply({ message }: { message: HelpMessage }) {
+function Reply({
+  message,
+  workspaceId,
+  onFeedback,
+}: {
+  message: HelpMessage;
+  workspaceId: string;
+  onFeedback: (feedback: Feedback | null) => void;
+}) {
   const unanswered = message.outcome === "NOT_FOUND" || message.outcome === "UNVERIFIED";
   return (
     <div className="flex gap-3">
@@ -83,6 +92,15 @@ function Reply({ message }: { message: HelpMessage }) {
               })}
             </ul>
           </div>
+        )}
+        {message.outcome !== "CHAT" && message.outcome !== "CLARIFY" && (
+          <AnswerFeedback
+            area="help"
+            workspaceId={workspaceId}
+            messageId={message.id}
+            initial={message.feedback}
+            onChange={onFeedback}
+          />
         )}
       </div>
     </div>
@@ -167,6 +185,13 @@ export default function HelpChat({ workspace }: { workspace: WorkspaceSummary })
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, pendingQuestion, conversationId]);
 
+  /** Keeps the cached conversation in step with a rating that was just saved or taken back. */
+  function rated(id: string, messageId: string, feedback: Feedback | null) {
+    queryClient.setQueryData<HelpConversation>(detailKey(id), (current) =>
+      current ? { ...current, messages: current.messages.map((m) => (m.id === messageId ? { ...m, feedback } : m)) } : current,
+    );
+  }
+
   function openConversation(id: string | null) {
     if (askMutation.isPending) return;
     askMutation.reset();
@@ -232,7 +257,11 @@ export default function HelpChat({ workspace }: { workspace: WorkspaceSummary })
       <>
         <ol className="space-y-6" aria-label="Conversation">
           {messages.map((message) => (
-            <li key={message.id}>{message.role === "USER" ? <Question text={message.content} /> : <Reply message={message} />}</li>
+            <li key={message.id}>{message.role === "USER" ? <Question text={message.content} /> : <Reply
+                  message={message}
+                  workspaceId={workspace.id}
+                  onFeedback={(feedback) => rated(conversationId!, message.id, feedback)}
+                />}</li>
           ))}
           {pendingQuestion && (
             <>

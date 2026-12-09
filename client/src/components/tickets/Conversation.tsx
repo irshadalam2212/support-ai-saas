@@ -1,10 +1,10 @@
-import { ArrowRightLeft, CircleDot, Flag, Lock, PlusCircle, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, CircleDot, Flag, Lock, PlusCircle, Tag, UserRound, type LucideIcon } from "lucide-react";
 
 import UserAvatar from "@/components/shared/UserAvatar";
 import { Badge } from "@/components/ui/badge";
 import { formatDateTime, getMemberName } from "@/lib/format";
-import { PRIORITY_LABELS, STATUS_LABELS } from "@/lib/ticketLabels";
-import type { TicketEvent, TicketMessage, TicketPerson, TicketPriority, TicketStatus } from "@/lib/tickets.api";
+import { CATEGORY_LABELS, PRIORITY_LABELS, STATUS_LABELS } from "@/lib/ticketLabels";
+import type { TicketCategory, TicketEvent, TicketMessage, TicketPerson, TicketPriority, TicketStatus } from "@/lib/tickets.api";
 import { cn } from "@/lib/utils";
 
 type ConversationProps = {
@@ -34,6 +34,10 @@ function describe(event: TicketEvent): { icon: LucideIcon; text: string } {
         icon: Flag,
         text: `${actor} changed the priority from ${PRIORITY_LABELS[event.old_value as TicketPriority]} to ${PRIORITY_LABELS[event.new_value as TicketPriority]}`,
       };
+    case "CATEGORY_CHANGED": {
+      const label = (value: string | null) => (value ? CATEGORY_LABELS[value as TicketCategory] ?? value : "none");
+      return { icon: Tag, text: `${actor} changed the category from ${label(event.old_value)} to ${label(event.new_value)}` };
+    }
     case "ASSIGNEE_CHANGED":
       if (!event.new_value) return { icon: UserRound, text: `${actor} unassigned ${name(event.old_assignee, "a former member")}` };
       if (event.actor && event.new_value === event.actor.id) return { icon: UserRound, text: `${actor} took the ticket` };

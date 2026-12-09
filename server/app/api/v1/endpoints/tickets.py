@@ -65,6 +65,8 @@ def _summary(viewer: Viewer, ticket: Ticket, customer: Customer, assignee: Profi
         subject=ticket.subject,
         status=ticket.status,
         priority=ticket.priority,
+        # The team's own triage label: customers do not see it.
+        category=ticket.category if viewer.is_staff else None,
         customer=TicketCustomer(id=customer.id, name=customer.name, email=customer.email),
         assignee=viewer.person(assignee),
         created_at=ticket.created_at,
@@ -270,7 +272,7 @@ def get_ticket(
     return ticket_detail(db, get_viewer(db, access), ticket_number)
 
 
-@router.patch("/{ticket_number}", response_model=TicketDetailResponse, summary="Change status, priority, or assignee (staff)")
+@router.patch("/{ticket_number}", response_model=TicketDetailResponse, summary="Change status, priority, category, or assignee (staff)")
 def update_ticket(
     payload: TicketUpdateRequest,
     ticket_number: int = Path(ge=1, le=2_147_483_647),
@@ -293,6 +295,10 @@ def update_ticket(
     if "priority" in changes and payload.priority != ticket.priority:
         _record(db, viewer, ticket, "PRIORITY_CHANGED", ticket.priority, payload.priority)
         ticket.priority = payload.priority
+
+    if "category" in changes and payload.category != ticket.category:
+        _record(db, viewer, ticket, "CATEGORY_CHANGED", ticket.category, payload.category)
+        ticket.category = payload.category
 
     if "assignee_id" in changes and payload.assignee_id != ticket.assignee_id:
         new = payload.assignee_id

@@ -4,6 +4,8 @@ import { apiRequest } from "@/lib/fastapi.api";
 
 export const TICKET_STATUSES = ["OPEN", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "RESOLVED", "CLOSED"] as const;
 export const TICKET_PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
+/** What a ticket is about (server/app/models/support.py TICKET_CATEGORIES). */
+export const TICKET_CATEGORIES = ["BILLING", "TECHNICAL", "ACCOUNT", "ORDER", "FEEDBACK", "OTHER"] as const;
 
 const timestamp = z.string().datetime({ offset: true });
 const person = z.object({ id: z.string().uuid(), name: z.string().nullable(), email: z.string().nullable() });
@@ -14,6 +16,7 @@ const ticketSchema = z.object({
   subject: z.string(),
   status: z.enum(TICKET_STATUSES),
   priority: z.enum(TICKET_PRIORITIES),
+  category: z.enum(TICKET_CATEGORIES).nullable().default(null),
   customer: z.object({ id: z.string().uuid(), name: z.string(), email: z.string() }),
   assignee: person.nullable(),
   created_at: timestamp,
@@ -45,6 +48,7 @@ const ticketListSchema = z.object({
 
 export type TicketStatus = (typeof TICKET_STATUSES)[number];
 export type TicketPriority = (typeof TICKET_PRIORITIES)[number];
+export type TicketCategory = (typeof TICKET_CATEGORIES)[number];
 export type TicketPerson = z.infer<typeof person>;
 export type Ticket = z.infer<typeof ticketSchema>;
 export type TicketDetail = z.infer<typeof ticketDetailSchema>;
@@ -109,7 +113,7 @@ const messageSchema = z.object({
 
 const eventSchema = z.object({
   id: z.string().uuid(),
-  event_type: z.enum(["CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED"]),
+  event_type: z.enum(["CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED", "CATEGORY_CHANGED"]),
   actor: person.nullable(),
   old_value: z.string().nullable(),
   new_value: z.string().nullable(),
@@ -124,7 +128,12 @@ export type TicketMessage = z.infer<typeof messageSchema>;
 export type TicketEvent = z.infer<typeof eventSchema>;
 export type StaffMember = z.infer<typeof staffMemberSchema>;
 export type MessageVisibility = TicketMessage["visibility"];
-export type TicketChanges = { status?: TicketStatus; priority?: TicketPriority; assignee_id?: string | null };
+export type TicketChanges = {
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  category?: TicketCategory | null;
+  assignee_id?: string | null;
+};
 
 function parsed<T>(schema: z.ZodType<T>, result: unknown, what: string): T {
   const outcome = schema.safeParse(result);

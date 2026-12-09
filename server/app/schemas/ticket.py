@@ -8,6 +8,7 @@ from app.schemas.customer import CustomerResponse
 
 TicketStatus = Literal["OPEN", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "RESOLVED", "CLOSED"]
 TicketPriority = Literal["LOW", "MEDIUM", "HIGH", "URGENT"]
+TicketCategory = Literal["BILLING", "TECHNICAL", "ACCOUNT", "ORDER", "FEEDBACK", "OTHER"]
 MessageVisibility = Literal["PUBLIC", "INTERNAL"]
 MAX_MESSAGE_LENGTH = 10_000
 
@@ -41,18 +42,19 @@ class TicketCreateRequest(BaseModel):
 
 
 class TicketUpdateRequest(BaseModel):
-    """Only the fields that are sent change. Send assignee_id null to unassign."""
+    """Only the fields that are sent change. Send assignee_id or category null to clear them."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: TicketStatus | None = None
     priority: TicketPriority | None = None
     assignee_id: UUID | None = None
+    category: TicketCategory | None = None
 
     @model_validator(mode="after")
     def require_a_valid_update(self):
         if not self.model_fields_set:
-            raise ValueError("Provide status, priority, or assignee_id")
+            raise ValueError("Provide status, priority, assignee_id, or category")
         for field in ("status", "priority"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
@@ -94,6 +96,7 @@ class TicketResponse(BaseModel):
     subject: str
     status: TicketStatus
     priority: TicketPriority
+    category: TicketCategory | None = None
     customer: TicketCustomer
     assignee: TicketPerson | None
     created_at: datetime
@@ -126,7 +129,7 @@ class TicketMessageResponse(BaseModel):
 
 class TicketEventResponse(BaseModel):
     id: UUID
-    event_type: Literal["CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED"]
+    event_type: Literal["CREATED", "STATUS_CHANGED", "PRIORITY_CHANGED", "ASSIGNEE_CHANGED", "CATEGORY_CHANGED"]
     actor: TicketPerson | None
     old_value: str | None
     new_value: str | None

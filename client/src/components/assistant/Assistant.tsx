@@ -17,6 +17,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import AnswerFeedback from "@/components/assistant/AnswerFeedback";
 import AnswerSources from "@/components/assistant/AnswerSources";
 import AnswerText from "@/components/assistant/AnswerText";
 import ConversationList from "@/components/assistant/ConversationList";
@@ -43,6 +44,7 @@ import {
   plainAnswer,
   type AssistantMessage,
   type ConversationDetail,
+  type Feedback,
 } from "@/lib/assistant.api";
 import type { WorkspaceSummary } from "@/lib/fastapi.api";
 import { isNotConnected, listSources } from "@/lib/knowledge.api";
@@ -76,7 +78,15 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function Answer({ message }: { message: AssistantMessage }) {
+function Answer({
+  message,
+  workspaceId,
+  onFeedback,
+}: {
+  message: AssistantMessage;
+  workspaceId: string;
+  onFeedback: (feedback: Feedback | null) => void;
+}) {
   const [openRanks, setOpenRanks] = useState<ReadonlySet<number>>(new Set());
   const [showOthers, setShowOthers] = useState(false);
   const [highlighted, setHighlighted] = useState<number | null>(null);
@@ -156,6 +166,15 @@ function Answer({ message }: { message: AssistantMessage }) {
               </span>
             )}
           </div>
+        )}
+        {!conversational && (
+          <AnswerFeedback
+            area="assistant"
+            workspaceId={workspaceId}
+            messageId={message.id}
+            initial={message.feedback}
+            onChange={onFeedback}
+          />
         )}
       </div>
     </div>
@@ -258,6 +277,13 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, pendingQuestion, conversationId]);
 
+  /** Keeps the cached conversation in step with a rating that was just saved or taken back. */
+  function rated(id: string, messageId: string, feedback: Feedback | null) {
+    queryClient.setQueryData<ConversationDetail>(detailKey(id), (current) =>
+      current ? { ...current, messages: current.messages.map((m) => (m.id === messageId ? { ...m, feedback } : m)) } : current,
+    );
+  }
+
   function openConversation(id: string | null) {
     if (askMutation.isPending) return;
     askMutation.reset();
@@ -327,7 +353,11 @@ export default function Assistant({ workspace }: { workspace: WorkspaceSummary }
     return (
       <ol className="space-y-6" aria-label="Conversation">
         {messages.map((message) => (
-          <li key={message.id}>{message.role === "USER" ? <Question text={message.content} /> : <Answer message={message} />}</li>
+          <li key={message.id}>{message.role === "USER" ? <Question text={message.content} /> : <Answer
+                message={message}
+                workspaceId={workspace.id}
+                onFeedback={(feedback) => rated(conversationId!, message.id, feedback)}
+              />}</li>
         ))}
         {pendingQuestion && (
           <>

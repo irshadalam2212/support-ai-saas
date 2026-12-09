@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.ai import MAX_QUESTION_CHARS
-from app.schemas.assistant import ReplyOutcome
+from app.schemas.assistant import FeedbackResponse, ReplyOutcome
 from app.schemas.ticket import MAX_MESSAGE_LENGTH
 
 
@@ -48,6 +48,8 @@ class HelpMessage(BaseModel):
     created_at: datetime
     # Only the documents the answer cites.
     sources: list[HelpSource]
+    # The customer's own rating of this answer, when they gave one.
+    feedback: FeedbackResponse | None = None
 
 
 class HelpAskResponse(BaseModel):

@@ -55,7 +55,7 @@ class PromptSource:
 # Characters that are invisible but can split a word or a tag: zero-width spaces and joiners,
 # direction controls, the byte order mark, and the soft hyphen.
 _INVISIBLE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
-_TAG = re.compile(r"<(\s*/?\s*)(source|question|history|turn|answer)", re.IGNORECASE)
+_TAG = re.compile(r"<(\s*/?\s*)(source|question|history|turn|answer|ticket|subject|message)", re.IGNORECASE)
 
 
 def _neutralise(text: str) -> str:

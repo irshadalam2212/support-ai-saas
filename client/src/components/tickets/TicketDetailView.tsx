@@ -12,6 +12,7 @@ import UserAvatar from "@/components/shared/UserAvatar";
 import Composer from "@/components/tickets/Composer";
 import Conversation from "@/components/tickets/Conversation";
 import { PriorityBadge, StatusBadge } from "@/components/tickets/TicketBadges";
+import TicketAIPanel from "@/components/tickets/TicketAIPanel";
 import TicketControls from "@/components/tickets/TicketControls";
 import { buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -161,6 +162,8 @@ export default function TicketDetailView({ workspace, number }: { workspace: Wor
                 <Detail label="Last updated">{formatDateTime(ticket.updated_at)}</Detail>
               </dl>
             </Card>
+
+            <TicketAIPanel workspaceId={workspace.id} ticket={ticket} />
 
             <Card>
               <h2 className="border-b px-5 py-4 font-semibold">Customer</h2>
