@@ -44,8 +44,9 @@ export function DailyBars({ points, series, caption }: { points: DayPoint[]; ser
   const slot = 100 / Math.max(points.length, 1);
   const barWidth = (slot * 0.8) / series.length;
   const every = Math.ceil(points.length / 6);
+  // relative: the screen-reader table is absolutely positioned; without it, it adds height to the whole page.
   return (
-    <figure className="space-y-3">
+    <figure className="relative space-y-3">
       <figcaption className="sr-only">{caption}</figcaption>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-hidden="true">
         {series.map((s) => (
