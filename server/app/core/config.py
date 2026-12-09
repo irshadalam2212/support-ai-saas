@@ -11,6 +11,8 @@ ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 class Settings(BaseSettings):
     app_name: str = "SupportAI API"
     environment: str = "development"
+    # The interactive API pages (/docs, /redoc, /openapi.json). Turn off on a public server.
+    enable_docs: bool = True
     api_v1_prefix: str = "/api/v1"
     host: str = "127.0.0.1"
     port: int = 8000
@@ -57,6 +59,39 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+
+# Settings a production server cannot work without. Checked at startup so a missing
+# secret stops the deployment instead of failing on the first request that needs it.
+PRODUCTION_REQUIRED = (
+    "database_url",
+    "supabase_url",
+    "supabase_publishable_key",
+    "supabase_secret_key",
+    "redis_url",
+    "gemini_api_key",
+    "gemini_chat_model",
+)
+
+
+def production_problems(settings: Settings) -> list[str]:
+    """What is wrong with the settings of a production server; empty when nothing is."""
+    if settings.environment.lower() != "production":
+        return []
+    problems = [f"{name.upper()} is not set" for name in PRODUCTION_REQUIRED if not getattr(settings, name)]
+    if not settings.cors_origins:
+        problems.append("CORS_ORIGINS is empty")
+    elif any(_is_local(origin) for origin in settings.cors_origins):
+        problems.append("CORS_ORIGINS still contains a localhost address")
+    elif any(not origin.startswith("https://") for origin in settings.cors_origins):
+        problems.append("CORS_ORIGINS must use https://")
+    if _is_local(settings.frontend_base_url) or not settings.frontend_base_url.startswith("https://"):
+        problems.append("FRONTEND_BASE_URL must be the public https:// address of the website")
+    return problems
+
+
+def _is_local(url: str) -> bool:
+    return any(host in url for host in ("localhost", "127.0.0.1", "0.0.0.0"))
 
 
 @lru_cache

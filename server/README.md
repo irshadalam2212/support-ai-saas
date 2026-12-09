@@ -281,6 +281,10 @@ The API should not connect as the database owner. `supportai_app` may only read 
 
 To go back, restore the owner connection string in `DATABASE_URL`. New tables added by later migrations must grant `supportai_app` the privileges they need and add a policy for it.
 
+## Production settings
+
+With `ENVIRONMENT=production` the API refuses to start unless the database, Supabase, Redis and Gemini settings exist, `CORS_ORIGINS` and `FRONTEND_BASE_URL` are public `https://` addresses, and the error names what is missing. `ENABLE_DOCS=false` turns off `/docs`, `/redoc` and `/openapi.json`. `CORS_ORIGINS` is a JSON list, for example `["https://your-site.netlify.app"]`. Deployment is described in [../docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).
+
 ## PostgreSQL tests
 
 Tests in `tests/postgres/` check Row Level Security, role privileges, tenant isolation, and simultaneous changes on a real server. They are skipped unless `TEST_DATABASE_URL` is set, and they refuse a database that already has the application tables or that matches the application's server and user.

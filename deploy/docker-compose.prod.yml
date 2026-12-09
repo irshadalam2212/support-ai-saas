@@ -1,0 +1,74 @@
+# Production stack for one small server (a 1 GB t3.micro). Memory limits keep one
+# runaway process from taking the whole machine down; the host also has a swap file.
+# Start it with deploy/deploy.sh, which supplies both env files.
+name: supportai
+
+x-app: &app
+  image: ${IMAGE}:${TAG}
+  env_file: .env
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 64m
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  api:
+    <<: *app
+    environment:
+      ENVIRONMENT: production
+      ENABLE_DOCS: "false"
+      REDIS_URL: redis://redis:6379/0
+    mem_limit: 300m
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--concurrency=1", "--loglevel=info", "--without-gossip", "--without-mingle"]
+    environment:
+      ENVIRONMENT: production
+      REDIS_URL: redis://redis:6379/0
+    healthcheck:
+      disable: true
+    mem_limit: 300m
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # A queue must never drop jobs to make room, so refuse new ones instead.
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_data:/data
+    mem_limit: 96m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  caddy_data:
+  caddy_config:
+  redis_data:

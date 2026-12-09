@@ -1,0 +1,16 @@
+# Caddy gets and renews the HTTPS certificate by itself. API_DOMAIN must already
+# point at this server (DNS A record) and ports 80 and 443 must be open.
+{$API_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	# Documents are uploaded through the API; the application enforces the real size limit.
+	request_body {
+		max_size 25MB
+	}
+	reverse_proxy api:8000
+}
